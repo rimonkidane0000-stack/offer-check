@@ -30,6 +30,8 @@ class OfferService : AccessibilityService() {
     private var lastSeenAt = 0L
     private var holdUntil = 0L
     private var lastSpokenKey: String? = null
+    private var autoKey: String? = null
+    private var autoKeySince = 0L
     private val scan = Runnable { scanNow() }
 
     override fun onServiceConnected() {
@@ -117,10 +119,23 @@ class OfferService : AccessibilityService() {
     private fun scanNow() {
         val now = SystemClock.uptimeMillis()
         val box = overlay ?: return
-        val offer = try {
+        var offer = try {
             readOffer(auto = true)
         } catch (e: Exception) {
             null
+        }
+        // A real offer is gone within seconds. If the very same one is still
+        // being "seen" long after, it is a leftover from a screen that is no
+        // longer showing (seen 30 Dec 2026: an old Lyft offer rated on top of
+        // an Uber offer), so it is ignored until something new arrives.
+        if (offer != null) {
+            val key = "${offer.app}|${offer.pay}|${offer.totalKm}|${offer.totalMin}"
+            if (key != autoKey) {
+                autoKey = key
+                autoKeySince = now
+            } else if (now - autoKeySince > STALE_MS) {
+                offer = null
+            }
         }
         if (offer != null) {
             lastSeenAt = now
@@ -214,6 +229,7 @@ class OfferService : AccessibilityService() {
         private const val RESCAN_MS = 1000L
         private const val HIDE_AFTER_MS = 2500L
         private const val HOLD_MS = 8000L
+        private const val STALE_MS = 45000L
         private const val MAX_DEPTH = 40
         private const val MAX_CHARS = 6000
 
