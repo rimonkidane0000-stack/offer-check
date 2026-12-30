@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Offer Check</string>
-    <string name="service_description">Reads the pay, minutes and distance of ride offers shown by the Lyft Driver and Uber Driver apps, and shows a rating on top. It ignores every other app. It never accepts or declines an offer, and nothing leaves this phone.</string>
+    <string name="service_description">Reads the pay, minutes and distance of ride offers shown by the Lyft Driver and Uber Driver apps, and shows a rating on top. It ignores every other app. For Uber it reads the offer from a snapshot of the screen, which is read on this phone and not kept. It never accepts or declines an offer, and nothing leaves this phone.</string>
 </resources>

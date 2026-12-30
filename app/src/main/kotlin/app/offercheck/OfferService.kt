@@ -1,13 +1,22 @@
 package app.offercheck
 
 import android.accessibilityservice.AccessibilityService
+import android.graphics.Bitmap
+import android.graphics.Rect
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.TextRecognizer
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import offercheck.core.OfferParser
 import offercheck.core.ParseResult
 import offercheck.core.ParsedOffer
@@ -17,28 +26,50 @@ import java.util.Locale
 
 /**
  * Reads what Lyft Driver and Uber Driver show on screen, finds an offer in it
- * and shows the rating box. Screens from every other app are ignored. It only
- * reads; it never taps anything.
+ * and shows a rating box for each app. Screens from every other app are
+ * ignored. It only reads; it never taps anything.
+ *
+ * Lyft hands over its on-screen text directly. Uber did not (30 Dec 2026), so
+ * when Uber is on screen and its text gives no offer, the service takes a
+ * snapshot of the screen and reads the Uber part of it on the phone.
  */
 class OfferService : AccessibilityService() {
 
+    /** Everything that is tracked separately for Lyft and for Uber. */
+    private class Track(val app: SourceApp, val box: OverlayBox, val hideAfterMs: Long) {
+        var lastSeenAt = 0L
+        var holdUntil = 0L
+        var autoKey: String? = null
+        var autoKeySince = 0L
+        var lastSpokenKey: String? = null
+    }
+
     private val handler = Handler(Looper.getMainLooper())
-    private var overlay: OverlayBox? = null
+    private var tracks: Map<SourceApp, Track> = emptyMap()
     private var bubble: Bubble? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
-    private var lastSeenAt = 0L
-    private var holdUntil = 0L
-    private var lastSpokenKey: String? = null
-    private var autoKey: String? = null
-    private var autoKeySince = 0L
     private val scan = Runnable { scanNow() }
+
+    // What the last look at the screen found, used by the Uber snapshot reading.
+    private var uberOnScreen = false
+    private var windowRects: List<Pair<Rect, String>> = emptyList()
+    private var lastUberEventAt = 0L
+
+    private var recognizer: TextRecognizer? = null
+    private var pictureBusy = false
+    private var lastPictureAt = 0L
+    private var lastPictureKey: String? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         Hub.settings = Prefs.settings(this)
         Hub.extras = Prefs.extras(this)
-        overlay = OverlayBox(this)
+        val count = { tracks.values.count { it.box.visible } }
+        tracks = mapOf(
+            SourceApp.LYFT to Track(SourceApp.LYFT, OverlayBox(this, count), 2500L),
+            SourceApp.UBER to Track(SourceApp.UBER, OverlayBox(this, count), 5000L),
+        )
         bubble = Bubble(this) { manualCheck() }
         Hub.service = this
         settingsChanged()
@@ -58,23 +89,27 @@ class OfferService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString() ?: return
-        if (appFor(pkg) == SourceApp.UNKNOWN) return
+        val app = appFor(pkg)
+        if (app == SourceApp.UNKNOWN) return
+        if (app == SourceApp.UBER) lastUberEventAt = SystemClock.uptimeMillis()
         handler.removeCallbacks(scan)
         handler.postDelayed(scan, SCAN_DELAY_MS)
     }
 
     override fun onInterrupt() {
-        overlay?.hide()
+        tracks.values.forEach { it.box.hide() }
     }
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
-        overlay?.hide()
+        tracks.values.forEach { it.box.hide() }
+        tracks = emptyMap()
         bubble?.hide()
-        overlay = null
         bubble = null
         tts?.shutdown()
         tts = null
+        recognizer?.close()
+        recognizer = null
         if (Hub.service === this) Hub.service = null
         super.onDestroy()
     }
@@ -82,102 +117,157 @@ class OfferService : AccessibilityService() {
     /** Shows the box with a real Lyft offer from 30 December, so the box can be seen without an offer. */
     fun showSample() {
         val result = OfferParser.parse(SAMPLE, SourceApp.LYFT) as? ParseResult.Ok ?: return
-        present(result.offer, speak = true, holdMs = HOLD_MS)
+        val track = tracks[SourceApp.LYFT] ?: return
+        present(track, result.offer, speak = true, holdMs = HOLD_MS)
     }
 
     /** The floating button: rate whatever Lyft or Uber is showing right now, offer or reservation. */
     private fun manualCheck() {
-        val offer = try {
-            readOffer(auto = false)
+        val found = try {
+            readOffers(auto = false)
         } catch (e: Exception) {
-            null
+            emptyMap()
         }
-        if (offer == null) {
-            Toast.makeText(this, "Nothing to rate on screen. Open the Lyft or Uber offer first.", Toast.LENGTH_LONG).show()
+        for ((app, offer) in found) {
+            val track = tracks[app] ?: continue
+            present(track, offer, speak = true, holdMs = HOLD_MS)
+        }
+        if (found.isNotEmpty()) return
+        if (uberOnScreen && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !pictureBusy) {
+            readUberFromPicture(manual = true)
         } else {
-            present(offer, speak = true, holdMs = HOLD_MS)
+            nothingToRate()
         }
     }
 
-    private fun present(offer: ParsedOffer, speak: Boolean, holdMs: Long) {
+    private fun nothingToRate() {
+        Toast.makeText(this, "Nothing to rate on screen. Open the Lyft or Uber offer first.", Toast.LENGTH_LONG).show()
+    }
+
+    private fun present(track: Track, offer: ParsedOffer, speak: Boolean, holdMs: Long) {
         val settings = Hub.settings
         val rating = Rater.rate(offer, settings)
-        overlay?.show(offer, rating, settings)
+        layoutBoxes(about = track.app)
+        track.box.show(offer, rating, settings)
+        layoutBoxes(about = null)
         Hub.lastRead = "${offer.app}: ${rating.level.label}, ${Ui.money(rating.perKm)} per km"
         if (holdMs > 0) {
-            holdUntil = SystemClock.uptimeMillis() + holdMs
+            track.holdUntil = SystemClock.uptimeMillis() + holdMs
             handler.removeCallbacks(scan)
             handler.postDelayed(scan, holdMs)
         }
-        val key = "${offer.app}|${offer.pay}|${offer.totalKm}|${offer.totalMin}"
-        if (speak && Hub.extras.voiceOn && ttsReady && (holdMs > 0 || key != lastSpokenKey)) {
-            tts?.speak(Rater.spoken(rating), TextToSpeech.QUEUE_FLUSH, null, "offer")
+        val key = keyOf(offer)
+        if (speak && Hub.extras.voiceOn && ttsReady && (holdMs > 0 || key != track.lastSpokenKey)) {
+            val name = if (offer.app == SourceApp.UBER) "Uber" else "Lyft"
+            tts?.speak("$name. ${Rater.spoken(rating)}", TextToSpeech.QUEUE_FLUSH, null, "offer")
         }
-        lastSpokenKey = key
+        track.lastSpokenKey = key
     }
+
+    /**
+     * Lyft's box is always on top; Uber's sits under it when both are showing.
+     * @param about an app whose box is about to appear, counted as if already visible.
+     */
+    private fun layoutBoxes(about: SourceApp?) {
+        val lyft = tracks[SourceApp.LYFT] ?: return
+        val uber = tracks[SourceApp.UBER] ?: return
+        val lyftShowing = lyft.box.visible || about == SourceApp.LYFT
+        lyft.box.setSlot(0)
+        uber.box.setSlot(if (lyftShowing) 1 else 0)
+    }
+
+    private fun keyOf(offer: ParsedOffer) = "${offer.app}|${offer.pay}|${offer.totalKm}|${offer.totalMin}"
 
     private fun scanNow() {
         val now = SystemClock.uptimeMillis()
-        val box = overlay ?: return
-        var offer = try {
-            readOffer(auto = true)
+        if (tracks.isEmpty()) return
+        val found = try {
+            readOffers(auto = true)
         } catch (e: Exception) {
-            null
+            emptyMap()
         }
-        // A real offer is gone within seconds. If the very same one is still
-        // being "seen" long after, it is a leftover from a screen that is no
-        // longer showing (seen 30 Dec 2026: an old Lyft offer rated on top of
-        // an Uber offer), so it is ignored until something new arrives.
-        if (offer != null) {
-            val key = "${offer.app}|${offer.pay}|${offer.totalKm}|${offer.totalMin}"
-            if (key != autoKey) {
-                autoKey = key
-                autoKeySince = now
-            } else if (now - autoKeySince > STALE_MS) {
-                offer = null
+
+        for (track in tracks.values) {
+            var offer = found[track.app]
+            // A real offer is gone within seconds. If the very same one is
+            // still being read long after, it is a leftover and is ignored
+            // until something new arrives.
+            if (offer != null) {
+                val key = keyOf(offer)
+                if (key != track.autoKey) {
+                    track.autoKey = key
+                    track.autoKeySince = now
+                } else if (now - track.autoKeySince > STALE_MS) {
+                    offer = null
+                }
+            }
+            if (offer != null) {
+                track.lastSeenAt = now
+                track.holdUntil = 0L
+                present(track, offer, speak = true, holdMs = 0)
             }
         }
-        if (offer != null) {
-            lastSeenAt = now
-            holdUntil = 0L
-            present(offer, speak = true, holdMs = 0)
-            handler.removeCallbacks(scan)
-            handler.postDelayed(scan, RESCAN_MS)
-            return
+
+        // Uber gave no offer through its text: try the snapshot, but only while Uber is really in use.
+        val uberActive = now - lastUberEventAt < UBER_ACTIVE_MS || tracks[SourceApp.UBER]?.box?.visible == true
+        if (!found.containsKey(SourceApp.UBER) && uberOnScreen && uberActive &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !pictureBusy &&
+            now - lastPictureAt >= PICTURE_INTERVAL_MS
+        ) {
+            readUberFromPicture(manual = false)
         }
-        if (!box.visible) {
-            lastSpokenKey = null
-            return
+
+        var keepScanning = uberOnScreen && uberActive
+        for (track in tracks.values) {
+            if (!track.box.visible) {
+                track.lastSpokenKey = null
+                continue
+            }
+            if (now < track.holdUntil) {
+                keepScanning = true
+                continue
+            }
+            if (now - track.lastSeenAt >= track.hideAfterMs) {
+                track.box.hide()
+                track.lastSpokenKey = null
+            } else {
+                keepScanning = true
+            }
         }
-        if (now < holdUntil) return
-        if (now - lastSeenAt >= HIDE_AFTER_MS) {
-            box.hide()
-            lastSpokenKey = null
-        } else {
+        layoutBoxes(about = null)
+        if (keepScanning) {
             handler.removeCallbacks(scan)
             handler.postDelayed(scan, RESCAN_MS)
         }
     }
 
     /**
+     * Reads the text Lyft and Uber hand over, window by window.
      * @param auto true for the automatic check, which only accepts a screen
      * that has an offer button and the pay right before the trip details.
      */
-    private fun readOffer(auto: Boolean): ParsedOffer? {
+    private fun readOffers(auto: Boolean): Map<SourceApp, ParsedOffer> {
         val roots = ArrayList<AccessibilityNodeInfo>()
+        val rects = ArrayList<Pair<Rect, String>>()
         try {
             for (w in windows) {
-                val root = w.root ?: continue
-                roots.add(root)
+                val root = w.root
+                val bounds = Rect()
+                w.getBoundsInScreen(bounds)
+                rects.add(bounds to (root?.packageName?.toString() ?: ""))
+                if (root != null) roots.add(root)
             }
         } catch (e: Exception) {
             // Some phones refuse the window list now and then; fall back below.
         }
         if (roots.isEmpty()) rootInActiveWindow?.let { roots.add(it) }
+        windowRects = rects
+        uberOnScreen = roots.any { appFor(it.packageName?.toString() ?: "") == SourceApp.UBER }
 
+        val found = LinkedHashMap<SourceApp, ParsedOffer>()
         for (root in roots) {
             val app = appFor(root.packageName?.toString() ?: "")
-            if (app == SourceApp.UNKNOWN) continue
+            if (app == SourceApp.UNKNOWN || found.containsKey(app)) continue
             val sb = StringBuilder()
             collect(root, sb, 0)
             val text = sb.toString()
@@ -189,12 +279,12 @@ class OfferService : AccessibilityService() {
             when (val result = OfferParser.parse(text, app, strict = auto)) {
                 is ParseResult.Ok -> {
                     Hub.lastRatedText = "${app.name}\n---\n$text"
-                    return result.offer
+                    found[app] = result.offer
                 }
                 is ParseResult.Unreadable -> Hub.noteUnreadable(app.name, result.reason, text)
             }
         }
-        return null
+        return found
     }
 
     /** Only text the driver can actually see is read; hidden parts of the screen are skipped. */
@@ -215,6 +305,110 @@ class OfferService : AccessibilityService() {
         }
     }
 
+    // ---- reading Uber from a snapshot of the screen ----
+
+    private fun readUberFromPicture(manual: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        pictureBusy = true
+        lastPictureAt = SystemClock.uptimeMillis()
+        val rects = windowRects
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : AccessibilityService.TakeScreenshotCallback {
+                    override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
+                        val buffer = result.hardwareBuffer
+                        val bitmap = try {
+                            Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)?.copy(Bitmap.Config.ARGB_8888, false)
+                        } catch (e: Exception) {
+                            null
+                        } finally {
+                            buffer.close()
+                        }
+                        if (bitmap == null) {
+                            pictureBusy = false
+                            return
+                        }
+                        val reader = recognizer
+                            ?: TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).also { recognizer = it }
+                        reader.process(InputImage.fromBitmap(bitmap, 0))
+                            .addOnSuccessListener { text ->
+                                pictureBusy = false
+                                onUberPicture(text, rects, manual)
+                            }
+                            .addOnFailureListener {
+                                pictureBusy = false
+                            }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        pictureBusy = false
+                        Hub.lastScanChars["UBER (picture)"] = -errorCode
+                    }
+                },
+            )
+        } catch (e: Exception) {
+            pictureBusy = false
+        }
+    }
+
+    private fun onUberPicture(text: Text, rects: List<Pair<Rect, String>>, manual: Boolean) {
+        val track = tracks[SourceApp.UBER] ?: return
+        val lines = ArrayList<Pair<Rect, String>>()
+        for (block in text.textBlocks) {
+            for (line in block.lines) {
+                val box = line.boundingBox ?: continue
+                if (inUberWindow(box, rects)) lines.add(box to line.text)
+            }
+        }
+        lines.sortWith(compareBy({ it.first.top }, { it.first.left }))
+        val joined = lines.joinToString("\n") { it.second }
+        Hub.lastScanChars["UBER (picture)"] = joined.length
+        if (joined.contains('$') && joined.contains("km", ignoreCase = true)) {
+            Hub.lastMoneyScreen["UBER"] = joined
+        }
+
+        if (!manual && !OfferParser.looksLikeOffer(joined)) {
+            lastPictureKey = null
+            return
+        }
+        when (val result = OfferParser.parse(joined, SourceApp.UBER, strict = !manual)) {
+            is ParseResult.Ok -> {
+                val key = keyOf(result.offer)
+                // A picture can be misread, so the automatic check waits until
+                // two snapshots in a row give the same numbers.
+                if (manual || key == lastPictureKey) {
+                    Hub.lastRatedText = "UBER (picture)\n---\n$joined"
+                    track.lastSeenAt = SystemClock.uptimeMillis()
+                    present(track, result.offer, speak = true, holdMs = if (manual) HOLD_MS else 0)
+                }
+                lastPictureKey = key
+            }
+            is ParseResult.Unreadable -> {
+                lastPictureKey = null
+                Hub.noteUnreadable("UBER (picture)", result.reason, joined)
+                if (manual) nothingToRate()
+            }
+        }
+        handler.removeCallbacks(scan)
+        handler.postDelayed(scan, RESCAN_MS)
+    }
+
+    /**
+     * True when the topmost known window under this piece of text is Uber's.
+     * That leaves out this app's own boxes, a Lyft popup, and the status bar.
+     */
+    private fun inUberWindow(box: Rect, rects: List<Pair<Rect, String>>): Boolean {
+        val x = box.centerX()
+        val y = box.centerY()
+        for ((bounds, pkg) in rects) {
+            if (pkg.isEmpty()) continue
+            if (bounds.contains(x, y)) return appFor(pkg) == SourceApp.UBER
+        }
+        return false
+    }
+
     private fun appFor(pkg: String): SourceApp {
         val p = pkg.lowercase()
         return when {
@@ -227,9 +421,10 @@ class OfferService : AccessibilityService() {
     companion object {
         private const val SCAN_DELAY_MS = 200L
         private const val RESCAN_MS = 1000L
-        private const val HIDE_AFTER_MS = 2500L
         private const val HOLD_MS = 8000L
         private const val STALE_MS = 45000L
+        private const val UBER_ACTIVE_MS = 4000L
+        private const val PICTURE_INTERVAL_MS = 1500L
         private const val MAX_DEPTH = 40
         private const val MAX_CHARS = 6000
 

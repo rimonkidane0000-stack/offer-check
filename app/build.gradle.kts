@@ -46,4 +46,6 @@ android {
 
 dependencies {
     implementation(project(":core"))
+    // On-device text reading, used only for Uber offers, which are read from a snapshot of the screen.
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 }

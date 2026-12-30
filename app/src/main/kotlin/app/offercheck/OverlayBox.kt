@@ -20,17 +20,34 @@ import offercheck.core.Warning
 import java.util.Locale
 
 /**
- * The small thumbs box in the top-left corner, and the full card that opens
- * under it when the box is tapped.
+ * One small thumbs box in the top-left corner, and the full card that opens
+ * when the box is tapped. There is one of these per app (Lyft, Uber), so two
+ * offers at once show as two boxes stacked one under the other.
+ *
+ * @param visibleBoxes how many boxes are on screen right now, so the card can
+ * open underneath all of them.
  */
-class OverlayBox(private val ctx: Context) {
+class OverlayBox(private val ctx: Context, private val visibleBoxes: () -> Int) {
 
     private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private var box: View? = null
+    private var boxParams: WindowManager.LayoutParams? = null
     private var card: View? = null
     private var shown: Triple<ParsedOffer, Rating, Settings>? = null
+    private var slot = 0
 
     val visible: Boolean get() = box != null
+
+    /** 0 is the top position, 1 is the one under it. */
+    fun setSlot(newSlot: Int) {
+        if (slot == newSlot) return
+        slot = newSlot
+        val v = box ?: return
+        val p = boxParams ?: return
+        p.y = slotY(slot)
+        runCatching { wm.updateViewLayout(v, p) }
+        closeCard()
+    }
 
     fun show(offer: ParsedOffer, rating: Rating, settings: Settings) {
         val next = Triple(offer, rating, settings)
@@ -39,42 +56,48 @@ class OverlayBox(private val ctx: Context) {
         shown = next
         val v = buildBox(rating, offer.app.name)
         v.setOnClickListener { toggleCard() }
+        val p = params(ViewGroup.LayoutParams.WRAP_CONTENT, dp(12), slotY(slot), Gravity.TOP or Gravity.START)
         try {
-            wm.addView(v, params(ViewGroup.LayoutParams.WRAP_CONTENT, dp(12), dp(40), Gravity.TOP or Gravity.START))
+            wm.addView(v, p)
             box = v
+            boxParams = p
         } catch (e: Exception) {
             box = null
+            boxParams = null
         }
     }
 
     fun hide() {
-        card?.let { runCatching { wm.removeView(it) } }
+        closeCard()
         box?.let { runCatching { wm.removeView(it) } }
-        card = null
         box = null
+        boxParams = null
         shown = null
     }
 
+    private fun closeCard() {
+        card?.let { runCatching { wm.removeView(it) } }
+        card = null
+    }
+
     private fun toggleCard() {
-        val open = card
-        if (open != null) {
-            runCatching { wm.removeView(open) }
-            card = null
+        if (card != null) {
+            closeCard()
             return
         }
         val (offer, rating, settings) = shown ?: return
         val v = buildCard(offer, rating, settings)
-        v.setOnClickListener { toggleCard() }
+        v.setOnClickListener { closeCard() }
+        val below = slotY(visibleBoxes().coerceAtLeast(slot + 1))
         try {
-            wm.addView(
-                v,
-                params(ViewGroup.LayoutParams.MATCH_PARENT, 0, dp(40 + 76 + 8), Gravity.TOP or Gravity.CENTER_HORIZONTAL),
-            )
+            wm.addView(v, params(ViewGroup.LayoutParams.MATCH_PARENT, 0, below, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
             card = v
         } catch (e: Exception) {
             card = null
         }
     }
+
+    private fun slotY(index: Int): Int = dp(40) + index * dp(BOX_HEIGHT + 8)
 
     private fun params(width: Int, x: Int, y: Int, gravity: Int): WindowManager.LayoutParams {
         val p = WindowManager.LayoutParams(
@@ -97,8 +120,8 @@ class OverlayBox(private val ctx: Context) {
         val row = LinearLayout(ctx)
         row.orientation = LinearLayout.HORIZONTAL
         row.gravity = Gravity.CENTER_VERTICAL
-        row.minimumHeight = dp(76)
-        row.setPadding(dp(14), dp(8), dp(16), dp(8))
+        row.minimumHeight = dp(BOX_HEIGHT)
+        row.setPadding(dp(14), dp(6), dp(16), dp(6))
         row.background = rounded(bg, 18f)
         row.contentDescription = "$appName, ${r.level.label} offer. ${money(r.perKm)} per kilometre. Tap for details."
 
@@ -151,18 +174,23 @@ class OverlayBox(private val ctx: Context) {
         body.orientation = LinearLayout.VERTICAL
         body.setPadding(dp(16), dp(12), dp(16), dp(14))
 
-        body.addView(line("Per km", "${money(r.perKm)}  (goal ${money(s.levels.perKm[1])})"))
+        // Each line says which level that number reached, so it is clear which one decided the answer.
+        body.addView(line("Per km", "${money(r.perKm)}  (${r.kmLevel.label})"))
         val hour = r.perHour
+        val hourLevel = r.hourLevel
         body.addView(
             line(
                 "Per hour",
-                if (hour == null) "not shown" else "${whole(hour)}  (goal ${whole(s.levels.perHour[1])})",
+                if (hour == null || hourLevel == null) "not shown" else "${whole(hour)}  (${hourLevel.label})",
             ),
         )
         body.addView(line("You keep after car costs", money(r.keepTotal)))
         val minutes = offer.totalMin
         val trip = if (minutes == null) "${km(offer.totalKm)} km" else "${minutes.toInt()} min · ${km(offer.totalKm)} km"
         body.addView(line("Whole trip", trip))
+        body.addView(
+            line("Your goal", "${money(s.levels.perKm[1])} per km, ${whole(s.levels.perHour[1])} per hour"),
+        )
 
         for (w in r.warnings) {
             val text = when (w) {
@@ -232,4 +260,8 @@ class OverlayBox(private val ctx: Context) {
 
     private fun dpf(v: Float) = v * ctx.resources.displayMetrics.density
     private fun dp(v: Int) = (v * ctx.resources.displayMetrics.density + 0.5f).toInt()
+
+    private companion object {
+        const val BOX_HEIGHT = 80
+    }
 }
