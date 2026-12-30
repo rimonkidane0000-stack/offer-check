@@ -35,12 +35,12 @@ class Bubble(private val ctx: Context, private val onTap: () -> Unit) {
         v.gravity = Gravity.CENTER
         v.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
         v.typeface = Typeface.DEFAULT_BOLD
-        v.setTextColor(Ui.GREY)
+        v.setTextColor(Color.WHITE)
         v.contentDescription = "Check what is on screen"
         val bg = GradientDrawable()
         bg.shape = GradientDrawable.OVAL
-        bg.setColor(Ui.CARD)
-        bg.setStroke(Ui.dp(ctx, 2), Color.parseColor("#8A8F99"))
+        bg.setColor(IDLE)
+        bg.setStroke(Ui.dp(ctx, 2), Color.WHITE)
         v.background = bg
 
         val p = WindowManager.LayoutParams(
@@ -55,7 +55,7 @@ class Bubble(private val ctx: Context, private val onTap: () -> Unit) {
         p.x = if (saved.bubbleX >= 0) saved.bubbleX else Ui.dp(ctx, 12)
         p.y = if (saved.bubbleY >= 0) saved.bubbleY else Ui.dp(ctx, 360)
 
-        val slop = ViewConfiguration.get(ctx).scaledTouchSlop
+        val slop = ViewConfiguration.get(ctx).scaledTouchSlop * 2
         var downX = 0f
         var downY = 0f
         var startX = 0
@@ -69,6 +69,7 @@ class Bubble(private val ctx: Context, private val onTap: () -> Unit) {
                     startX = p.x
                     startY = p.y
                     dragged = false
+                    bg.setColor(PRESSED)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -83,6 +84,7 @@ class Bubble(private val ctx: Context, private val onTap: () -> Unit) {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
+                    v.postDelayed({ bg.setColor(IDLE) }, 250)
                     if (dragged) {
                         val now = Hub.extras.copy(bubbleX = p.x, bubbleY = p.y)
                         Hub.extras = now
@@ -90,6 +92,10 @@ class Bubble(private val ctx: Context, private val onTap: () -> Unit) {
                     } else {
                         onTap()
                     }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    bg.setColor(IDLE)
                     true
                 }
                 else -> false
@@ -107,5 +113,10 @@ class Bubble(private val ctx: Context, private val onTap: () -> Unit) {
     fun hide() {
         view?.let { runCatching { wm.removeView(it) } }
         view = null
+    }
+
+    private companion object {
+        val IDLE: Int = Color.parseColor("#2F6FED")
+        val PRESSED: Int = Color.parseColor("#9DBBFF")
     }
 }

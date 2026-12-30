@@ -11,7 +11,6 @@ import android.speech.tts.TextToSpeech
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import android.widget.Toast
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
@@ -48,6 +47,7 @@ class OfferService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private var tracks: Map<SourceApp, Track> = emptyMap()
     private var bubble: Bubble? = null
+    private var notice: Notice? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private val scan = Runnable { scanNow() }
@@ -72,6 +72,7 @@ class OfferService : AccessibilityService() {
             SourceApp.UBER to Track(SourceApp.UBER, OverlayBox(this, count), 5000L),
         )
         bubble = Bubble(this) { manualCheck() }
+        notice = Notice(this)
         Hub.service = this
         settingsChanged()
     }
@@ -107,6 +108,8 @@ class OfferService : AccessibilityService() {
         tracks = emptyMap()
         bubble?.hide()
         bubble = null
+        notice?.hide()
+        notice = null
         tts?.shutdown()
         tts = null
         recognizer?.close()
@@ -134,15 +137,22 @@ class OfferService : AccessibilityService() {
             present(track, offer, speak = true, holdMs = HOLD_MS)
         }
         if (found.isNotEmpty()) return
-        if (uberOnScreen && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !pictureBusy) {
-            readUberFromPicture(manual = true)
-        } else {
+        if (!uberOnScreen || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             nothingToRate()
+        } else if (pictureBusy) {
+            say("Still reading the Uber screen. Tap again in a second.")
+        } else {
+            say("Reading the Uber screen\u2026")
+            readUberFromPicture(manual = true)
         }
     }
 
+    private fun say(message: String) {
+        notice?.show(message)
+    }
+
     private fun nothingToRate() {
-        Toast.makeText(this, "Nothing to rate on screen. Open the Lyft or Uber offer first.", Toast.LENGTH_LONG).show()
+        say("Nothing to rate on screen. Open the Lyft or Uber offer first.")
     }
 
     private fun present(track: Track, offer: ParsedOffer, speak: Boolean, holdMs: Long) {
@@ -329,6 +339,7 @@ class OfferService : AccessibilityService() {
                         }
                         if (bitmap == null) {
                             pictureBusy = false
+                            if (manual) say("Could not read the Uber screen. Try again.")
                             return
                         }
                         val reader = recognizer
@@ -340,17 +351,20 @@ class OfferService : AccessibilityService() {
                             }
                             .addOnFailureListener {
                                 pictureBusy = false
+                                if (manual) say("Could not read the Uber screen. Try again.")
                             }
                     }
 
                     override fun onFailure(errorCode: Int) {
                         pictureBusy = false
                         Hub.lastScanChars["UBER (picture)"] = -errorCode
+                        if (manual) say("Android did not allow a snapshot (code $errorCode). Try again.")
                     }
                 },
             )
         } catch (e: Exception) {
             pictureBusy = false
+            if (manual) say("Could not read the Uber screen. Try again.")
         }
     }
 
