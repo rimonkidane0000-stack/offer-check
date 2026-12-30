@@ -62,6 +62,17 @@ class OfferService : AccessibilityService() {
     private var lastPictureAt = 0L
     private var lastPictureKey: String? = null
 
+    // The fast Uber loop: a snapshot every fraction of a second while Uber is in use.
+    private val pictureTick = Runnable { pictureTickNow() }
+    private var tickScheduled = false
+    private var lastBand: IntArray? = null
+    private var lastReadAt = 0L
+    private var uberTextOfferAt = 0L
+    private var uberMisses = 0
+    private var quietLooks = 0
+    private val pictureIntervalMs: Long
+        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) FAST_PICTURE_MS else SLOW_PICTURE_MS
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         Hub.settings = Prefs.settings(this)
@@ -69,12 +80,26 @@ class OfferService : AccessibilityService() {
         val count = { tracks.values.count { it.box.visible } }
         tracks = mapOf(
             SourceApp.LYFT to Track(SourceApp.LYFT, OverlayBox(this, count), 2500L),
-            SourceApp.UBER to Track(SourceApp.UBER, OverlayBox(this, count), 5000L),
+            SourceApp.UBER to Track(SourceApp.UBER, OverlayBox(this, count), 2500L),
         )
         bubble = Bubble(this) { manualCheck() }
         notice = Notice(this)
         Hub.service = this
         settingsChanged()
+        warmUpReader()
+    }
+
+    /** Loads the picture reader now, so the first Uber offer is not slowed down by it. */
+    private fun warmUpReader() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        try {
+            val reader = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            recognizer = reader
+            val blank = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+            reader.process(InputImage.fromBitmap(blank, 0)).addOnCompleteListener { blank.recycle() }
+        } catch (e: Exception) {
+            // The reader is loaded on first use instead.
+        }
     }
 
     /** Called when the driver changes a switch or a number in the app. */
@@ -93,7 +118,10 @@ class OfferService : AccessibilityService() {
         val pkg = event?.packageName?.toString() ?: return
         val app = appFor(pkg)
         if (app == SourceApp.UNKNOWN) return
-        if (app == SourceApp.UBER) lastUberEventAt = SystemClock.uptimeMillis()
+        if (app == SourceApp.UBER) {
+            lastUberEventAt = SystemClock.uptimeMillis()
+            schedulePictureTick(FIRST_PICTURE_DELAY_MS)
+        }
         handler.removeCallbacks(scan)
         handler.postDelayed(scan, SCAN_DELAY_MS)
     }
@@ -104,6 +132,7 @@ class OfferService : AccessibilityService() {
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        tickScheduled = false
         tracks.values.forEach { it.box.hide() }
         tracks = emptyMap()
         bubble?.hide()
@@ -219,16 +248,10 @@ class OfferService : AccessibilityService() {
             }
         }
 
-        // Uber gave no offer through its text: try the snapshot, but only while Uber is really in use.
-        val uberActive = now - lastUberEventAt < UBER_ACTIVE_MS || tracks[SourceApp.UBER]?.box?.visible == true
-        if (!found.containsKey(SourceApp.UBER) && uberOnScreen && uberActive &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !pictureBusy &&
-            now - lastPictureAt >= PICTURE_INTERVAL_MS
-        ) {
-            readUberFromPicture(manual = false)
-        }
+        // Uber's text gave an offer: the snapshot loop is not needed for it.
+        if (found.containsKey(SourceApp.UBER)) uberTextOfferAt = now
 
-        var keepScanning = uberOnScreen && uberActive
+        var keepScanning = false
         for (track in tracks.values) {
             if (!track.box.visible) {
                 track.lastSpokenKey = null
@@ -335,6 +358,83 @@ class OfferService : AccessibilityService() {
 
     // ---- reading Uber from a snapshot of the screen ----
 
+    private fun schedulePictureTick(delayMs: Long) {
+        if (tickScheduled) return
+        tickScheduled = true
+        handler.postDelayed(pictureTick, delayMs)
+    }
+
+    /**
+     * The fast loop. While Uber is in use it takes a snapshot several times a
+     * second, so an offer is rated within a moment of appearing instead of
+     * waiting for the slower once-a-second look.
+     */
+    private fun pictureTickNow() {
+        tickScheduled = false
+        if (tracks.isEmpty() || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val now = SystemClock.uptimeMillis()
+        val boxShowing = tracks[SourceApp.UBER]?.box?.visible == true
+        val active = now - lastUberEventAt < UBER_ACTIVE_MS || boxShowing
+        if (!active) return
+        if (!pictureBusy && now - lastPictureAt >= pictureIntervalMs && now - uberTextOfferAt > 2000L) {
+            refreshWindows()
+            if (uberOnScreen) readUberFromPicture(manual = false)
+        }
+        // Nothing has changed for a while and no box is up: look a little less
+        // often to save battery. The moment something changes it speeds up again.
+        val relaxed = quietLooks >= 3 && !boxShowing
+        schedulePictureTick(if (relaxed) maxOf(pictureIntervalMs, QUIET_PICTURE_MS) else pictureIntervalMs)
+    }
+
+    /** Notes which app owns which part of the screen, without reading any text. */
+    private fun refreshWindows() {
+        val rects = ArrayList<Pair<Rect, String>>()
+        var uber = false
+        try {
+            for (w in windows) {
+                val root = w.root
+                val bounds = Rect()
+                w.getBoundsInScreen(bounds)
+                val pkg = root?.packageName?.toString() ?: ""
+                rects.add(bounds to pkg)
+                if (appFor(pkg) == SourceApp.UBER) uber = true
+            }
+        } catch (e: Exception) {
+            return
+        }
+        if (rects.isEmpty()) return
+        windowRects = rects
+        uberOnScreen = uber
+    }
+
+    /**
+     * A rough fingerprint of the strip of screen where Uber's Accept button
+     * appears. If it has not changed since the last look and no Uber box is
+     * showing, nothing new has come up, and the slower text reading is skipped.
+     */
+    private fun bandOf(bitmap: Bitmap): IntArray {
+        val out = IntArray(BAND_COLS * BAND_ROWS)
+        val w = bitmap.width
+        val h = bitmap.height
+        var n = 0
+        for (r in 0 until BAND_ROWS) {
+            val y = (h * (0.80f + 0.14f * r / (BAND_ROWS - 1))).toInt().coerceIn(0, h - 1)
+            for (c in 0 until BAND_COLS) {
+                val x = (w * (0.06f + 0.88f * c / (BAND_COLS - 1))).toInt().coerceIn(0, w - 1)
+                val px = bitmap.getPixel(x, y)
+                out[n++] = ((px shr 21) and 7 shl 6) or ((px shr 13) and 7 shl 3) or ((px shr 5) and 7)
+            }
+        }
+        return out
+    }
+
+    private fun bandChanged(a: IntArray?, b: IntArray): Boolean {
+        if (a == null || a.size != b.size) return true
+        var differ = 0
+        for (i in b.indices) if (a[i] != b[i]) differ++
+        return differ * 8 >= b.size
+    }
+
     private fun readUberFromPicture(manual: Boolean) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         pictureBusy = true
@@ -359,6 +459,25 @@ class OfferService : AccessibilityService() {
                             if (manual) say("Could not read the Uber screen. Try again.")
                             return
                         }
+                        if (!manual) {
+                            val now = SystemClock.uptimeMillis()
+                            val band = try {
+                                bandOf(bitmap)
+                            } catch (e: Exception) {
+                                null
+                            }
+                            val boxShowing = tracks[SourceApp.UBER]?.box?.visible == true
+                            val same = band != null && !bandChanged(lastBand, band)
+                            if (same && !boxShowing && now - lastReadAt < FORCED_READ_MS) {
+                                bitmap.recycle()
+                                pictureBusy = false
+                                quietLooks++
+                                return
+                            }
+                            quietLooks = 0
+                            lastBand = band
+                            lastReadAt = now
+                        }
                         val reader = recognizer
                             ?: TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).also { recognizer = it }
                         reader.process(InputImage.fromBitmap(bitmap, 0))
@@ -370,6 +489,7 @@ class OfferService : AccessibilityService() {
                                 pictureBusy = false
                                 if (manual) say("Could not read the Uber screen. Try again.")
                             }
+                            .addOnCompleteListener { bitmap.recycle() }
                     }
 
                     override fun onFailure(errorCode: Int) {
@@ -382,6 +502,16 @@ class OfferService : AccessibilityService() {
         } catch (e: Exception) {
             pictureBusy = false
             if (manual) say("Could not read the Uber screen. Try again.")
+        }
+    }
+
+    /** The snapshot showed no Uber offer. Two in a row take the Uber box down straight away. */
+    private fun uberMiss(track: Track) {
+        uberMisses++
+        if (uberMisses >= 2 && track.box.visible && SystemClock.uptimeMillis() >= track.holdUntil) {
+            track.lastSeenAt = 0L
+            handler.removeCallbacks(scan)
+            handler.post(scan)
         }
     }
 
@@ -402,54 +532,53 @@ class OfferService : AccessibilityService() {
             Hub.lastMoneyScreen["UBER"] = joined
         }
 
+        // A price and a distance are on screen: an offer may still be sliding in,
+        // so the next snapshot is read in full even if the screen looks the same.
+        if (!manual && joined.contains('$') && joined.contains("km", ignoreCase = true)) lastBand = null
+
         // "Another driver matched to this request": the offer is gone, and the
         // notice often covers the pickup line, so nothing here should be rated.
         if (!manual && (!OfferParser.looksLikeOffer(joined) || PictureText.offerGone(joined))) {
-            lastPictureKey = null
+            uberMiss(track)
             return
         }
         // If a distance could not be read, part of the trip would be left out
         // and the offer would look much better than it is. Show nothing instead.
         if (!PictureText.legsComplete(joined)) {
-            lastPictureKey = null
             Hub.noteUnreadable("UBER (picture)", "a distance could not be read", joined)
-            if (manual) nothingToRate()
-            handler.removeCallbacks(scan)
-            handler.postDelayed(scan, RESCAN_MS)
+            if (manual) nothingToRate() else uberMiss(track)
             return
         }
         when (val result = OfferParser.parse(joined, SourceApp.UBER, strict = !manual)) {
             is ParseResult.Ok -> {
-                val key = keyOf(result.offer)
-                // A picture can be misread, so the automatic check waits until
-                // two snapshots in a row give the same numbers.
-                // An Uber offer always has a pickup part and a trip part. If only
-                // one was read, something covered the other: do not rate it.
                 val o = result.offer
                 if (o.totalMin == null || o.pay / o.totalKm > MAX_SANE_PER_KM) {
                     // Not an offer: for example the earnings total at the top of
                     // Uber's map next to a distance on the map ("$10.33" and "0.1 km").
-                    lastPictureKey = null
                     Hub.noteUnreadable("UBER (picture)", "numbers on screen are not an offer", joined)
-                    if (manual) nothingToRate()
-                } else if (!manual && result.offer.pickupKm == null) {
-                    lastPictureKey = null
+                    if (manual) nothingToRate() else uberMiss(track)
+                } else if (!manual && o.pickupKm == null) {
+                    // An Uber offer always has a pickup part and a trip part. If only
+                    // one was read, something covered the other: do not rate it.
                     Hub.noteUnreadable("UBER (picture)", "only one part of the trip was read", joined)
-                } else if (manual || key == lastPictureKey) {
+                    uberMiss(track)
+                } else {
+                    // Shown from the first good read, so the box is up as fast as
+                    // possible. Every later snapshot re-checks it and corrects it.
+                    uberMisses = 0
+                    lastPictureKey = keyOf(o)
                     Hub.lastRatedText = "UBER (picture)\n---\n$joined"
                     track.lastSeenAt = SystemClock.uptimeMillis()
-                    present(track, result.offer, speak = true, holdMs = if (manual) HOLD_MS else 0)
+                    present(track, o, speak = true, holdMs = if (manual) HOLD_MS else 0)
+                    handler.removeCallbacks(scan)
+                    handler.postDelayed(scan, RESCAN_MS)
                 }
-                if (manual || result.offer.pickupKm != null) lastPictureKey = key
             }
             is ParseResult.Unreadable -> {
-                lastPictureKey = null
                 Hub.noteUnreadable("UBER (picture)", result.reason, joined)
-                if (manual) nothingToRate()
+                if (manual) nothingToRate() else uberMiss(track)
             }
         }
-        handler.removeCallbacks(scan)
-        handler.postDelayed(scan, RESCAN_MS)
     }
 
     /**
@@ -481,8 +610,14 @@ class OfferService : AccessibilityService() {
         private const val RESCAN_MS = 1000L
         private const val HOLD_MS = 8000L
         private const val STALE_MS = 45000L
-        private const val UBER_ACTIVE_MS = 4000L
-        private const val PICTURE_INTERVAL_MS = 1500L
+        private const val UBER_ACTIVE_MS = 10000L
+        private const val FAST_PICTURE_MS = 380L // Android allows three snapshots a second from version 12
+        private const val SLOW_PICTURE_MS = 1100L // Android 11 allows one a second
+        private const val FIRST_PICTURE_DELAY_MS = 60L
+        private const val QUIET_PICTURE_MS = 700L
+        private const val FORCED_READ_MS = 2500L
+        private const val BAND_COLS = 16
+        private const val BAND_ROWS = 6
         private const val MAX_DEPTH = 40
         private const val MAX_CHARS = 6000
 
