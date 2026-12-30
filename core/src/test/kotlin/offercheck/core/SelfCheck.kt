@@ -268,6 +268,12 @@ object SelfCheck {
         ).joinToString("\n")
         check("lyft home page is not an offer", !OfferParser.looksLikeOffer(lyftHome))
 
+        // --- a scheduled ride shows a pickup time, not a pickup distance (real Lyft screen, 30 Dec 2026) ---
+        val scheduled = (OfferParser.parse("\$7.05\nIncl. \$0.90 bonus\nToday \u00B7 2:45PM\n140 Ave NW & 63 St NW\n9 mins \u2022 4.1 km\n119 Ave NW & Wayne Gretzky Dr NW\nLily\n4.9\nReserve", SourceApp.LYFT) as? ParseResult.Ok)?.offer
+        check("scheduled ride: read", scheduled != null && near(scheduled.pay, 7.05) && near(scheduled.totalKm, 4.1), "$scheduled")
+        check("scheduled ride: marked trip only", scheduled != null && Rater.rate(scheduled, s).warnings.any { it is Warning.TripOnly })
+        check("normal offer: not marked trip only", handed != null && Rater.rate(handed, s).warnings.none { it is Warning.TripOnly })
+
         // --- car cost and the goal suggestion ---
         check("car cost", near(CarCost.perKm(1.02, 10.0, 0.19), 0.29), "${CarCost.perKm(1.02, 10.0, 0.19)}")
         check("car cost at 1.60", near(CarCost.perKm(1.60, 10.0, 0.19), 0.35))

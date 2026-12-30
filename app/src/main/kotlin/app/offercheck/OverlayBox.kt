@@ -136,7 +136,8 @@ class OverlayBox(private val ctx: Context, private val visibleBoxes: () -> Int) 
         val colLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         colLp.marginStart = dp(10)
         // The app's name, so it is clear which offer this is when Lyft and Uber both show one.
-        col.addView(label(appName, 11f, fg, bold = true))
+        val tripOnly = r.warnings.any { it is Warning.TripOnly }
+        col.addView(label(if (tripOnly) "$appName \u00B7 TRIP ONLY" else appName, 11f, fg, bold = true))
         col.addView(label("${money(r.perKm)} /km", 22f, fg, bold = true))
         col.addView(label("keep ${money(r.keepPerKm)}", 14f, fg, bold = true))
         row.addView(col, colLp)
@@ -198,6 +199,7 @@ class OverlayBox(private val ctx: Context, private val visibleBoxes: () -> Int) 
                 is Warning.DeadEnd -> "Drop-off is in one of your dead-end areas (${w.area})"
                 is Warning.MinutesMissing -> "No minutes shown, so this is rated on km only"
                 is Warning.UnderLowestPay -> "Under your lowest pay of ${money(w.lowestPay)}"
+                is Warning.TripOnly -> "Trip only. The drive to the pickup is not counted, so the real numbers are lower."
             }
             val chip = label(text, 14f, Color.parseColor("#FFD98A"), bold = false)
             chip.background = rounded(Color.parseColor("#3A2A0A"), 12f)

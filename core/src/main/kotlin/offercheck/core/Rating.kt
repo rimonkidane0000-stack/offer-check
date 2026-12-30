@@ -46,6 +46,9 @@ sealed class Warning {
     data class DeadEnd(val area: String) : Warning()
     object MinutesMissing : Warning()
     data class UnderLowestPay(val lowestPay: Double) : Warning()
+
+    /** Only the trip itself was shown (a scheduled ride): the drive to the pickup is not in the numbers. */
+    object TripOnly : Warning()
 }
 
 data class Rating(
@@ -72,6 +75,7 @@ object Rater {
         var level = if (hourLevel != null && hourLevel.ordinal > kmLevel.ordinal) hourLevel else kmLevel
 
         val warnings = mutableListOf<Warning>()
+        if (offer.pickupKm == null) warnings += Warning.TripOnly
         if (s.lowestPay != null && offer.pay < s.lowestPay) {
             level = Level.BAD
             warnings += Warning.UnderLowestPay(s.lowestPay)
