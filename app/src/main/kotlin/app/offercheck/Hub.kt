@@ -30,6 +30,20 @@ object Hub {
     /** The last screen from each app that had both a dollar amount and a distance on it. */
     val lastMoneyScreen = java.util.concurrent.ConcurrentHashMap<String, String>()
 
+    // A short running log of what the Uber snapshot loop did, for finding out why a box did not show.
+    private const val LOG_KEEP = 40
+    private val uberLog = ArrayDeque<String>()
+
+    @Synchronized
+    fun logUber(message: String) {
+        val t = android.os.SystemClock.uptimeMillis() % 100000
+        uberLog.addLast("${t / 1000}.${(t % 1000) / 100} $message")
+        while (uberLog.size > LOG_KEEP) uberLog.removeFirst()
+    }
+
+    @Synchronized
+    fun uberLogText(): String = if (uberLog.isEmpty()) "(nothing yet)" else uberLog.joinToString("\n")
+
     private const val KEEP = 5
     private val failed = ArrayDeque<String>()
 

@@ -104,7 +104,9 @@ class MainActivity : Activity() {
         seen = Ui.text(this, "", 14f, Ui.GREY)
         col.addView(seen, Ui.spaced(this, 6))
         col.addView(
-            Ui.button(this, "Copy the last Uber screen with a price") { copy(Hub.lastMoneyScreen["UBER"]) },
+            Ui.button(this, "Copy the Uber log") {
+                copy((Hub.lastMoneyScreen["UBER"] ?: "(no Uber screen with a price yet)") + "\n\n--- Uber log ---\n" + Hub.uberLogText())
+            },
             Ui.spaced(this, 8),
         )
         col.addView(

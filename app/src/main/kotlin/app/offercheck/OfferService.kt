@@ -71,6 +71,10 @@ class OfferService : AccessibilityService() {
     private var uberMisses = 0
     private var quietLooks = 0
     private var burstUntil = 0L
+    private var uberSeenAt = 0L
+
+    /** Uber is on screen now, or was within the last half hour, so an Uber popup can turn up at any time. */
+    private fun uberAround(now: Long) = uberOnScreen || (uberSeenAt > 0L && now - uberSeenAt < UBER_SEEN_MS)
     private val pictureIntervalMs: Long
         get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) FAST_PICTURE_MS else SLOW_PICTURE_MS
 
@@ -122,8 +126,10 @@ class OfferService : AccessibilityService() {
         // Uber is running the snapshot loop gets a short burst to catch it.
         if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
             refreshWindows()
-            if (uberOnScreen) {
-                burstUntil = SystemClock.uptimeMillis() + BURST_MS
+            val t = SystemClock.uptimeMillis()
+            if (uberAround(t)) {
+                if (t >= burstUntil) Hub.logUber("a window changed: burst started (uber on screen $uberOnScreen)")
+                burstUntil = t + BURST_MS
                 schedulePictureTick(FIRST_PICTURE_DELAY_MS)
             }
         }
@@ -132,6 +138,7 @@ class OfferService : AccessibilityService() {
         if (app == SourceApp.UNKNOWN) return
         if (app == SourceApp.UBER) {
             lastUberEventAt = SystemClock.uptimeMillis()
+            uberSeenAt = lastUberEventAt
             schedulePictureTick(FIRST_PICTURE_DELAY_MS)
         }
         handler.removeCallbacks(scan)
@@ -398,7 +405,7 @@ class OfferService : AccessibilityService() {
         if (!active) return
         if (!pictureBusy && now - lastPictureAt >= pictureIntervalMs && now - uberTextOfferAt > 2000L) {
             refreshWindows()
-            if (uberOnScreen) readUberFromPicture(manual = false)
+            if (uberAround(now)) readUberFromPicture(manual = false)
         }
         // Nothing has changed for a while and no box is up: look a little less
         // often to save battery. The moment something changes it speeds up again.
@@ -425,6 +432,7 @@ class OfferService : AccessibilityService() {
         if (rects.isEmpty()) return
         windowRects = rects
         uberOnScreen = uber
+        if (uber) uberSeenAt = SystemClock.uptimeMillis()
     }
 
     /**
@@ -492,6 +500,7 @@ class OfferService : AccessibilityService() {
                                 bitmap.recycle()
                                 pictureBusy = false
                                 quietLooks++
+                                if (quietLooks == 1) Hub.logUber("screen unchanged, not read")
                                 return
                             }
                             quietLooks = 0
@@ -515,6 +524,7 @@ class OfferService : AccessibilityService() {
                     override fun onFailure(errorCode: Int) {
                         pictureBusy = false
                         Hub.lastScanChars["UBER (picture)"] = -errorCode
+                        Hub.logUber("snapshot refused by Android, code $errorCode")
                         if (manual) say("Android did not allow a snapshot (code $errorCode). Try again.")
                     }
                 },
@@ -547,7 +557,8 @@ class OfferService : AccessibilityService() {
         lines.sortWith(compareBy({ it.first.top }, { it.first.left }))
         // The picture reader can swap look-alike characters ("1.l km"); put them back.
         var joined = PictureText.clean(lines.joinToString("\n") { it.second })
-        if (!OfferParser.looksLikeOffer(joined)) {
+        var from = "uber window"
+        if (!uberOfferish(joined)) {
             // Android does not always say that a popup belongs to Uber. So also
             // look at everything on screen except this app's own boxes and Lyft,
             // and take it only if it is written the way Uber writes an offer.
@@ -562,7 +573,14 @@ class OfferService : AccessibilityService() {
             }
             all.sortWith(compareBy({ it.first.top }, { it.first.left }))
             val whole = PictureText.clean(all.joinToString("\n") { it.second })
-            if (PictureText.looksLikeUber(whole) && OfferParser.looksLikeOffer(whole)) joined = whole
+            if (PictureText.looksLikeUber(whole)) {
+                joined = PictureText.uberBlock(whole)
+                from = "whole screen"
+            }
+            Hub.logUber(
+                "read: ${lines.size} lines in Uber windows, ${all.size} on screen, " +
+                    "uber style ${PictureText.looksLikeUber(whole)}, button ${OfferParser.looksLikeOffer(whole)}",
+            )
         }
         Hub.lastScanChars["UBER (picture)"] = joined.length
         if (joined.contains('$') && joined.contains("km", ignoreCase = true)) {
@@ -575,14 +593,16 @@ class OfferService : AccessibilityService() {
 
         // "Another driver matched to this request": the offer is gone, and the
         // notice often covers the pickup line, so nothing here should be rated.
-        if (!manual && (!OfferParser.looksLikeOffer(joined) || PictureText.offerGone(joined))) {
+        if (!manual && (!uberOfferish(joined) || PictureText.offerGone(joined))) {
             uberMiss(track)
             return
         }
+        Hub.logUber("offer text found ($from)")
         // If a distance could not be read, part of the trip would be left out
         // and the offer would look much better than it is. Show nothing instead.
         if (!PictureText.legsComplete(joined)) {
             Hub.noteUnreadable("UBER (picture)", "a distance could not be read", joined)
+            Hub.logUber("refused: a distance could not be read")
             if (manual) nothingToRate() else uberMiss(track)
             return
         }
@@ -598,11 +618,13 @@ class OfferService : AccessibilityService() {
                     // An Uber offer always has a pickup part and a trip part. If only
                     // one was read, something covered the other: do not rate it.
                     Hub.noteUnreadable("UBER (picture)", "only one part of the trip was read", joined)
+                    Hub.logUber("refused: only one part of the trip was read")
                     uberMiss(track)
                 } else {
                     // Shown from the first good read, so the box is up as fast as
                     // possible. Every later snapshot re-checks it and corrects it.
                     uberMisses = 0
+                    Hub.logUber("box shown: ${o.pay} for ${o.totalMin} min, ${o.totalKm} km")
                     lastPictureKey = keyOf(o)
                     Hub.lastRatedText = "UBER (picture)\n---\n$joined"
                     track.lastSeenAt = SystemClock.uptimeMillis()
@@ -613,6 +635,7 @@ class OfferService : AccessibilityService() {
             }
             is ParseResult.Unreadable -> {
                 Hub.noteUnreadable("UBER (picture)", result.reason, joined)
+                Hub.logUber("refused: ${result.reason}")
                 if (manual) nothingToRate() else uberMiss(track)
             }
         }
@@ -631,6 +654,13 @@ class OfferService : AccessibilityService() {
         }
         return false
     }
+
+    /**
+     * An Uber offer in a snapshot: it has an offer button, or it is written the
+     * way only Uber writes a trip. The second test matters because the countdown
+     * bar slides across the word on the button and can make it unreadable.
+     */
+    private fun uberOfferish(text: String) = OfferParser.looksLikeOffer(text) || PictureText.looksLikeUber(text)
 
     /** The app whose window is on top at this piece of text, or "" when Android does not say. */
     private fun ownerOf(box: Rect, rects: List<Pair<Rect, String>>): String {
@@ -664,6 +694,7 @@ class OfferService : AccessibilityService() {
         private const val FIRST_PICTURE_DELAY_MS = 60L
         private const val QUIET_PICTURE_MS = 700L
         private const val BURST_MS = 3000L
+        private const val UBER_SEEN_MS = 30L * 60L * 1000L
         private const val FORCED_READ_MS = 2500L
         private const val BAND_COLS = 16
         private const val BAND_ROWS = 6

@@ -281,6 +281,13 @@ object SelfCheck {
         val popup = (OfferParser.parse(PictureText.clean(uberPopup), SourceApp.UBER, strict = true) as? ParseResult.Ok)?.offer
         check("uber popup: read", popup != null && near(popup.pay, 7.84) && near(popup.totalKm, 8.0) && near(popup.totalMin, 16.0), "$popup")
 
+        // --- the same Uber popup with another app's text above and below it ---
+        val noisy = "Lyft paid \$15.06 for 2 mins - 0.4 km and 34 mins - 18.4 km\nabout 2, or the same 2 to 3 as\nbefore?\nholding it back.\nIf it is still 2 seconds\nright after\n" + uberPopup + "\nChat\nProjects\n9 km to go\n"
+        val cut = PictureText.clean(PictureText.uberBlock(noisy))
+        val fromNoisy = (OfferParser.parse(cut, SourceApp.UBER, strict = true) as? ParseResult.Ok)?.offer
+        check("uber popup in a busy screen: only the offer is read", fromNoisy != null && near(fromNoisy.pay, 7.84) && near(fromNoisy.totalKm, 8.0) && near(fromNoisy.totalMin, 16.0), "$fromNoisy")
+        check("uber popup in a busy screen: trip lines complete", PictureText.legsComplete(cut))
+
         // --- car cost and the goal suggestion ---
         check("car cost", near(CarCost.perKm(1.02, 10.0, 0.19), 0.29), "${CarCost.perKm(1.02, 10.0, 0.19)}")
         check("car cost at 1.60", near(CarCost.perKm(1.60, 10.0, 0.19), 0.35))
