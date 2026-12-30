@@ -59,8 +59,16 @@ object OfferParser {
      * count. Used by auto-check so the map, a trip in progress or an earnings
      * page is not rated as if it were an offer.
      */
-    fun looksLikeOffer(text: String): Boolean =
-        text.lineSequence().any { it.trim().lowercase() in offerButtons }
+    fun looksLikeOffer(text: String): Boolean = text.lineSequence().any { raw ->
+        val line = raw.trim().lowercase()
+        if (line in offerButtons) return@any true
+        // With a ride already going, the button for the next one says "Add"
+        // instead of "Accept". A button is short; a sentence is not.
+        val words = line.split(Regex("""\s+"""))
+        words.size <= 3 && words[0] in buttonFirstWords
+    }
+
+    private val buttonFirstWords = setOf("accept", "add", "match", "decline")
 
     /** In strict mode the pay must sit this close before the first time-and-distance line. */
     private const val MAX_PAY_GAP = 300

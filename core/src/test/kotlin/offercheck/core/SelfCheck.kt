@@ -236,6 +236,13 @@ object SelfCheck {
         val covered = (OfferParser.parse(PictureText.clean(uberCovered), SourceApp.UBER, strict = true) as? ParseResult.Ok)?.offer
         check("picture: a covered pickup shows as no pickup", covered == null || covered.pickupKm == null)
 
+        // --- a second ride offered while one is going: the button says "Add" ---
+        check("button: Add", OfferParser.looksLikeOffer("\$5.55\n4 mins - 1.1 km\nAdd"))
+        check("button: Add ride", OfferParser.looksLikeOffer("\$5.55\nAdd ride"))
+        check("button: Add to queue", OfferParser.looksLikeOffer("Add to queue"))
+        check("button: banner sentence is not a button", !OfferParser.looksLikeOffer("Accept your next ride to get it"))
+        check("button: address is not a button", !OfferParser.looksLikeOffer("Addison Rd NW, Edmonton"))
+
         // --- car cost and the goal suggestion ---
         check("car cost", near(CarCost.perKm(1.02, 10.0, 0.19), 0.29), "${CarCost.perKm(1.02, 10.0, 0.19)}")
         check("car cost at 1.60", near(CarCost.perKm(1.60, 10.0, 0.19), 0.35))
