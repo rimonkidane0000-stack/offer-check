@@ -37,7 +37,7 @@ class OverlayBox(private val ctx: Context) {
         if (box != null && shown == next) return
         hide()
         shown = next
-        val v = buildBox(rating)
+        val v = buildBox(rating, offer.app.name)
         v.setOnClickListener { toggleCard() }
         try {
             wm.addView(v, params(ViewGroup.LayoutParams.WRAP_CONTENT, dp(12), dp(40), Gravity.TOP or Gravity.START))
@@ -92,7 +92,7 @@ class OverlayBox(private val ctx: Context) {
 
     // ---- the box ----
 
-    private fun buildBox(r: Rating): View {
+    private fun buildBox(r: Rating, appName: String): View {
         val (bg, fg) = LevelStyle.colours(r.level)
         val row = LinearLayout(ctx)
         row.orientation = LinearLayout.HORIZONTAL
@@ -100,7 +100,7 @@ class OverlayBox(private val ctx: Context) {
         row.minimumHeight = dp(76)
         row.setPadding(dp(14), dp(8), dp(16), dp(8))
         row.background = rounded(bg, 18f)
-        row.contentDescription = "${r.level.label} offer. ${money(r.perKm)} per kilometre. Tap for details."
+        row.contentDescription = "$appName, ${r.level.label} offer. ${money(r.perKm)} per kilometre. Tap for details."
 
         val thumb = ImageView(ctx)
         thumb.setImageResource(R.drawable.ic_thumb)
@@ -112,6 +112,8 @@ class OverlayBox(private val ctx: Context) {
         col.orientation = LinearLayout.VERTICAL
         val colLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         colLp.marginStart = dp(10)
+        // The app's name, so it is clear which offer this is when Lyft and Uber both show one.
+        col.addView(label(appName, 11f, fg, bold = true))
         col.addView(label("${money(r.perKm)} /km", 22f, fg, bold = true))
         col.addView(label("keep ${money(r.keepPerKm)}", 14f, fg, bold = true))
         row.addView(col, colLp)
