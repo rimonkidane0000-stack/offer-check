@@ -274,6 +274,13 @@ object SelfCheck {
         check("scheduled ride: marked trip only", scheduled != null && Rater.rate(scheduled, s).warnings.any { it is Warning.TripOnly })
         check("normal offer: not marked trip only", handed != null && Rater.rate(handed, s).warnings.none { it is Warning.TripOnly })
 
+        // --- an Uber popup over another app (real screen, 30 Dec 2026): told apart by Uber's bracket style ---
+        val uberPopup = "UberX\n\$7.84\n4.89\n4 min (1.5 km)\nEXPO Centre, Entrance 3\n12 mins (6.5 km)\n4135 41A St NW, Northeast Edmonton,\nEdmonton\nAccept"
+        check("uber popup: recognised as Uber's style", PictureText.looksLikeUber(uberPopup))
+        check("lyft offer: not Uber's style", !PictureText.looksLikeUber(lyftAsHanded))
+        val popup = (OfferParser.parse(PictureText.clean(uberPopup), SourceApp.UBER, strict = true) as? ParseResult.Ok)?.offer
+        check("uber popup: read", popup != null && near(popup.pay, 7.84) && near(popup.totalKm, 8.0) && near(popup.totalMin, 16.0), "$popup")
+
         // --- car cost and the goal suggestion ---
         check("car cost", near(CarCost.perKm(1.02, 10.0, 0.19), 0.29), "${CarCost.perKm(1.02, 10.0, 0.19)}")
         check("car cost at 1.60", near(CarCost.perKm(1.60, 10.0, 0.19), 0.35))

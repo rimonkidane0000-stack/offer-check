@@ -46,4 +46,13 @@ object PictureText {
 
     /** True when the app is saying the offer was taken by someone else, so there is nothing left to rate. */
     fun offerGone(text: String): Boolean = goneWords.containsMatchIn(text)
+
+    private val uberLeg = Regex("""\d{1,3}\s*mins?\s*\(\s*\d{1,3}(?:[.,]\d{1,2})?\s*km\s*\)""", RegexOption.IGNORE_CASE)
+
+    /**
+     * True when the text has Uber's own way of writing a trip, "4 min (1.5 km)",
+     * at least twice. Lyft writes "4 mins - 1.5 km" with no brackets, so this
+     * tells an Uber offer apart even when Android will not say whose window it is.
+     */
+    fun looksLikeUber(text: String): Boolean = uberLeg.findAll(text).count() >= 2
 }

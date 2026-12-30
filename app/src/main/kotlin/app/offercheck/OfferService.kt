@@ -70,6 +70,7 @@ class OfferService : AccessibilityService() {
     private var uberTextOfferAt = 0L
     private var uberMisses = 0
     private var quietLooks = 0
+    private var burstUntil = 0L
     private val pictureIntervalMs: Long
         get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) FAST_PICTURE_MS else SLOW_PICTURE_MS
 
@@ -115,7 +116,18 @@ class OfferService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        val pkg = event?.packageName?.toString() ?: return
+        if (event == null) return
+        // A window came or went. An Uber offer that pops up over another app
+        // arrives this way, often without Uber's name on the event, so while
+        // Uber is running the snapshot loop gets a short burst to catch it.
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            refreshWindows()
+            if (uberOnScreen) {
+                burstUntil = SystemClock.uptimeMillis() + BURST_MS
+                schedulePictureTick(FIRST_PICTURE_DELAY_MS)
+            }
+        }
+        val pkg = event.packageName?.toString() ?: return
         val app = appFor(pkg)
         if (app == SourceApp.UNKNOWN) return
         if (app == SourceApp.UBER) {
@@ -172,7 +184,15 @@ class OfferService : AccessibilityService() {
             say("Still reading the Uber screen. Tap again in a second.")
         } else {
             say("Reading the Uber screen\u2026")
-            readUberFromPicture(manual = true)
+            // Android refuses two snapshots too close together, and the automatic
+            // loop may have just taken one, so wait out the gap first.
+            val wait = pictureIntervalMs - (SystemClock.uptimeMillis() - lastPictureAt)
+            if (wait > 0) {
+                pictureBusy = true
+                handler.postDelayed({ readUberFromPicture(manual = true) }, wait + 20)
+            } else {
+                readUberFromPicture(manual = true)
+            }
         }
     }
 
@@ -374,7 +394,7 @@ class OfferService : AccessibilityService() {
         if (tracks.isEmpty() || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         val now = SystemClock.uptimeMillis()
         val boxShowing = tracks[SourceApp.UBER]?.box?.visible == true
-        val active = now - lastUberEventAt < UBER_ACTIVE_MS || boxShowing
+        val active = now - lastUberEventAt < UBER_ACTIVE_MS || boxShowing || now < burstUntil
         if (!active) return
         if (!pictureBusy && now - lastPictureAt >= pictureIntervalMs && now - uberTextOfferAt > 2000L) {
             refreshWindows()
@@ -526,7 +546,24 @@ class OfferService : AccessibilityService() {
         }
         lines.sortWith(compareBy({ it.first.top }, { it.first.left }))
         // The picture reader can swap look-alike characters ("1.l km"); put them back.
-        val joined = PictureText.clean(lines.joinToString("\n") { it.second })
+        var joined = PictureText.clean(lines.joinToString("\n") { it.second })
+        if (!OfferParser.looksLikeOffer(joined)) {
+            // Android does not always say that a popup belongs to Uber. So also
+            // look at everything on screen except this app's own boxes and Lyft,
+            // and take it only if it is written the way Uber writes an offer.
+            val all = ArrayList<Pair<Rect, String>>()
+            for (block in text.textBlocks) {
+                for (line in block.lines) {
+                    val box = line.boundingBox ?: continue
+                    val owner = ownerOf(box, rects)
+                    if (owner == packageName || appFor(owner) == SourceApp.LYFT) continue
+                    all.add(box to line.text)
+                }
+            }
+            all.sortWith(compareBy({ it.first.top }, { it.first.left }))
+            val whole = PictureText.clean(all.joinToString("\n") { it.second })
+            if (PictureText.looksLikeUber(whole) && OfferParser.looksLikeOffer(whole)) joined = whole
+        }
         Hub.lastScanChars["UBER (picture)"] = joined.length
         if (joined.contains('$') && joined.contains("km", ignoreCase = true)) {
             Hub.lastMoneyScreen["UBER"] = joined
@@ -595,6 +632,17 @@ class OfferService : AccessibilityService() {
         return false
     }
 
+    /** The app whose window is on top at this piece of text, or "" when Android does not say. */
+    private fun ownerOf(box: Rect, rects: List<Pair<Rect, String>>): String {
+        val x = box.centerX()
+        val y = box.centerY()
+        for ((bounds, pkg) in rects) {
+            if (pkg.isEmpty()) continue
+            if (bounds.contains(x, y)) return pkg
+        }
+        return ""
+    }
+
     private fun appFor(pkg: String): SourceApp {
         val p = pkg.lowercase()
         return when {
@@ -615,6 +663,7 @@ class OfferService : AccessibilityService() {
         private const val SLOW_PICTURE_MS = 1100L // Android 11 allows one a second
         private const val FIRST_PICTURE_DELAY_MS = 60L
         private const val QUIET_PICTURE_MS = 700L
+        private const val BURST_MS = 3000L
         private const val FORCED_READ_MS = 2500L
         private const val BAND_COLS = 16
         private const val BAND_ROWS = 6
