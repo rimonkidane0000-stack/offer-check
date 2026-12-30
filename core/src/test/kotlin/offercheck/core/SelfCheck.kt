@@ -1,0 +1,223 @@
+package offercheck.core
+
+/**
+ * Checks that run without any test library, so they work both here and in
+ * the cloud build. The offer texts are the real ones from the driver's
+ * screenshots of 30 Dec 2026.
+ */
+object SelfCheck {
+
+    private val failures = mutableListOf<String>()
+    private var count = 0
+
+    private fun check(name: String, ok: Boolean, detail: String = "") {
+        count++
+        if (!ok) failures += "$name $detail"
+    }
+
+    private fun ok(text: String, hint: SourceApp = SourceApp.UNKNOWN): ParsedOffer? =
+        (OfferParser.parse(text, hint) as? ParseResult.Ok)?.offer
+
+    private fun near(a: Double?, b: Double) = a != null && kotlin.math.abs(a - b) < 0.005
+
+    val lyftInApp = """
+        $5.01
+        $25.05/hr est. rate for this ride
+        3 mins ▪ 1 km
+        167 Ave NW & 88 St NW, Edmonton
+        9 mins ▪ 4.8 km
+        140 Ave NW & 69 St NW, Edmonton
+        Omnique
+        4.9
+        Lyft
+        Accept
+    """.trimIndent()
+
+    val lyftPopup = """
+        lyft
+        Decline
+        $5.01
+        $30.06/hr est. rate for this ride
+        4 mins · 1.6 km
+        Merchant Navy & Naden Lndg NW,
+        Edmonton
+        6 mins · 3 km
+        129B Ave NW & 97 St NW,
+        Edmonton
+        You gave them 5 stars on last ride
+        Huss
+        5.0
+        Lyft
+        Open app
+    """.trimIndent()
+
+    val uberPopup = """
+        UberX
+        $6.73
+        4.93
+        Verified
+        2 min (0.2 km)
+        9720 137 Ave NW, Griesbach,
+        Edmonton
+        14 mins (7.1 km)
+        11106 111 St NW, Queen Mary Park,
+        Edmonton
+        Accept
+    """.trimIndent()
+
+    fun runAll(): List<String> {
+        failures.clear(); count = 0
+        val s = Settings()
+
+        // --- reading the three real offers ---
+        val a = ok(lyftInApp)
+        check("lyft in-app reads", a != null)
+        if (a != null) {
+            check("lyft in-app pay", near(a.pay, 5.01), "${a.pay}")
+            check("lyft in-app km", near(a.totalKm, 5.8), "${a.totalKm}")
+            check("lyft in-app min", near(a.totalMin, 12.0), "${a.totalMin}")
+            check("lyft in-app pickup", near(a.pickupKm, 1.0), "${a.pickupKm}")
+            check("lyft in-app app", a.app == SourceApp.LYFT)
+            val r = Rater.rate(a, s)
+            check("lyft in-app per km", near(r.perKm, 0.86), "${r.perKm}")
+            check("lyft in-app per hour", near(r.perHour, 25.0), "${r.perHour}")
+            check("lyft in-app level", r.level == Level.BELOW_GOAL, "${r.level}")
+            check("lyft in-app keep", near(r.keepTotal, 3.33), "${r.keepTotal}")
+        }
+
+        val b = ok(lyftPopup)
+        check("lyft popup reads", b != null)
+        if (b != null) {
+            check("lyft popup km", near(b.totalKm, 4.6), "${b.totalKm}")
+            check("lyft popup min", near(b.totalMin, 10.0), "${b.totalMin}")
+            check("lyft popup drop-off", b.dropOffText == "129B Ave NW & 97 St NW, Edmonton", "${b.dropOffText}")
+            val r = Rater.rate(b, s)
+            check("lyft popup per km", near(r.perKm, 1.09), "${r.perKm}")
+            check("lyft popup per hour", near(r.perHour, 30.0), "${r.perHour}")
+            check("lyft popup level", r.level == Level.GOOD, "${r.level}")
+            check("lyft popup keep per km", near(r.keepPerKm, 0.80), "${r.keepPerKm}")
+            check("lyft popup keep", near(r.keepTotal, 3.68), "${r.keepTotal}")
+            check("lyft popup voice", Rater.spoken(r) == "Good. 1 dollar 9 a kilometre.", Rater.spoken(r))
+        }
+
+        val c = ok(uberPopup)
+        check("uber popup reads", c != null)
+        if (c != null) {
+            check("uber pay", near(c.pay, 6.73), "${c.pay}")
+            check("uber km", near(c.totalKm, 7.3), "${c.totalKm}")
+            check("uber min", near(c.totalMin, 16.0), "${c.totalMin}")
+            check("uber app", c.app == SourceApp.UBER)
+            check("uber drop-off", c.dropOffText == "11106 111 St NW, Queen Mary Park, Edmonton", "${c.dropOffText}")
+            val r = Rater.rate(c, s)
+            check("uber per km", near(r.perKm, 0.92), "${r.perKm}")
+            check("uber per hour", near(r.perHour, 25.0), "${r.perHour}")
+            check("uber level", r.level == Level.FAIR, "${r.level}")
+            check("uber keep per km", near(r.keepPerKm, 0.63), "${r.keepPerKm}")
+            check("uber keep", near(r.keepTotal, 4.61), "${r.keepTotal}")
+        }
+
+        // --- other ways the same thing can be written ---
+        val tight = ok("$7.20 9mins-4.8km 8mins-4.2km")
+        check("no spaces", tight != null && near(tight.totalKm, 9.0) && near(tight.totalMin, 17.0))
+
+        val miles = ok("$12.00\n5 min (1.2 mi)\n20 min (8.0 mi)")
+        check("miles become km", miles != null && near(miles.totalKm, 9.2 * 1.609344), "${miles?.totalKm}")
+
+        val hours = ok("$70.00\n10 min · 4 km\n1 hr 5 min · 62 km")
+        check("hours and minutes", hours != null && near(hours.totalMin, 75.0), "${hours?.totalMin}")
+
+        val comma = ok("5,01 $ ... \$5,01\n4 min · 1,6 km\n6 min · 3 km")
+        check("comma decimals", comma != null && near(comma.pay, 5.01) && near(comma.totalKm, 4.6))
+
+        val split = ok("$9.00\n12 min\n6.5 km")
+        check("time and distance on separate lines", split != null && near(split.totalMin, 12.0) && near(split.totalKm, 6.5))
+
+        val reservation = ok("Reserved ride\n$45.00\n32.5 km")
+        check("reservation with no minutes reads", reservation != null && reservation.totalMin == null)
+        if (reservation != null) {
+            val r = Rater.rate(reservation, s)
+            check("reservation rated on km only", r.perHour == null && r.level == Level.EXCELLENT, "${r.level}")
+            check("reservation says minutes missing", r.warnings.contains(Warning.MinutesMissing))
+        }
+
+        val bonus = ok("$8.40\n+$2.00 bonus included\n3 min · 1 km\n10 min · 6 km")
+        check("bonus line is not the pay", bonus != null && near(bonus.pay, 8.40), "${bonus?.pay}")
+
+        val promo = ok("$6.00\n3 min · 1 km\n10 min · 6 km\nEarn $150 for 20 rides this week")
+        check("promo after the offer is not the pay", promo != null && near(promo.pay, 6.00), "${promo?.pay}")
+
+        // --- things that are not offers must not get a rating ---
+        check("settings page", OfferParser.parse("Settings\nAccount\nEarn $500 this week") is ParseResult.Unreadable)
+        check("empty", OfferParser.parse("") is ParseResult.Unreadable)
+        check("rate only", OfferParser.parse("$25.05/hr est. rate\n9 mins · 4.8 km") is ParseResult.Unreadable)
+        check("silly distance", OfferParser.parse("$9.00\n5 min · 0 km") is ParseResult.Unreadable)
+        check("silly pay", OfferParser.parse("$0.50\n5 min · 2 km") is ParseResult.Unreadable)
+
+        // --- auto-check only reacts to screens that have an offer button ---
+        check("lyft in-app looks like an offer", OfferParser.looksLikeOffer(lyftInApp))
+        check("lyft popup looks like an offer", OfferParser.looksLikeOffer(lyftPopup))
+        check("uber popup looks like an offer", OfferParser.looksLikeOffer(uberPopup))
+        check(
+            "a trip in progress is not an offer",
+            !OfferParser.looksLikeOffer("Dropping off Sam\n$23.50 earned today\n5 min · 2.3 km\nNavigate"),
+        )
+
+        // --- levels: the answer is the lower of the two ---
+        val traffic = ParsedOffer(SourceApp.LYFT, 10.0, null, null, 30.0, 4.0, null)
+        val rt = Rater.rate(traffic, s)
+        check("traffic km excellent", rt.kmLevel == Level.EXCELLENT)
+        check("traffic hour below goal", rt.hourLevel == Level.BELOW_GOAL, "${rt.hourLevel}")
+        check("traffic final below goal", rt.level == Level.BELOW_GOAL)
+
+        val crawl = ParsedOffer(SourceApp.LYFT, 10.0, null, null, 75.0, 4.0, null)
+        check("crawl is bad", Rater.rate(crawl, s).level == Level.BAD)
+
+        check("exactly on goal is good", Rater.levelFor(0.99, s.levels.perKm) == Level.GOOD)
+        check("just under goal is fair", Rater.levelFor(0.98, s.levels.perKm) == Level.FAIR)
+        check("under last cut is bad", Rater.levelFor(0.79, s.levels.perKm) == Level.BAD)
+        check("top is excellent", Rater.levelFor(1.25, s.levels.perKm) == Level.EXCELLENT)
+
+        val upsideDown = runCatching { Levels(perKm = listOf(1.25, 0.90, 0.99, 0.80)) }
+        check("fair above good is refused", upsideDown.isFailure)
+
+        // --- lowest pay ---
+        val tiny = ParsedOffer(SourceApp.UBER, 4.20, 1.0, 0.3, 6.0, 2.0, null)
+        val rTiny = Rater.rate(tiny, s)
+        check("under lowest pay is bad", rTiny.level == Level.BAD && rTiny.warnings.any { it is Warning.UnderLowestPay })
+        check("lowest pay off", Rater.rate(tiny, s.copy(lowestPay = null)).level == Level.EXCELLENT)
+
+        // --- warnings ---
+        val far = ParsedOffer(SourceApp.LYFT, 6.80, 9.0, 4.8, 17.0, 9.0, "50 St, Leduc")
+        val rFar = Rater.rate(far, s.copy(deadEndAreas = listOf("Leduc", "Devon")))
+        check("far per km", near(rFar.perKm, 0.76), "${rFar.perKm}")
+        check("far per hour", near(rFar.perHour, 24.0), "${rFar.perHour}")
+        check("far is bad", rFar.level == Level.BAD)
+        check("far keep", near(rFar.keepTotal, 4.19), "${rFar.keepTotal}")
+        check("long pickup warning", rFar.warnings.any { it is Warning.LongPickup })
+        check("dead-end warning", rFar.warnings.any { it is Warning.DeadEnd && it.area == "Leduc" })
+        check("no warnings on a normal offer", b != null && Rater.rate(b, s).warnings.isEmpty())
+        check("short pickup not warned", c != null && Rater.rate(c, s).warnings.none { it is Warning.LongPickup })
+
+        // --- car cost and the goal suggestion ---
+        check("car cost", near(CarCost.perKm(1.02, 10.0, 0.19), 0.29), "${CarCost.perKm(1.02, 10.0, 0.19)}")
+        check("car cost at 1.60", near(CarCost.perKm(1.60, 10.0, 0.19), 0.35))
+
+        val nine = List(9) { TakenRide(0.91, 26.0) }
+        check("no suggestion under 10 rides", GoalAdvisor.suggest(nine, s.levels) == null)
+        val ten = nine + TakenRide(0.91, 26.0)
+        val sug = GoalAdvisor.suggest(ten, s.levels)
+        check("suggestion after 10 rides", sug != null && near(sug.avgPerKm, 0.91) && near(sug.avgPerHour, 26.0))
+        check("no suggestion when close to goal", GoalAdvisor.suggest(List(10) { TakenRide(1.00, 27.0) }, s.levels) == null)
+
+        return failures.toList()
+    }
+
+    fun total() = count
+}
+
+fun main() {
+    val failed = SelfCheck.runAll()
+    println("${SelfCheck.total() - failed.size} of ${SelfCheck.total()} checks passed")
+    failed.forEach { println("FAILED: $it") }
+    if (failed.isNotEmpty()) kotlin.system.exitProcess(1)
+}
