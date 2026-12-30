@@ -166,8 +166,10 @@ object SelfCheck {
         val bonusBanner = "You unlocked a 10% bonus\nAccept your next ride to get it\n10% Turbo\nUnlocked\nPriority Mode\nTurn on"
         check("a bonus banner that says Accept is not an offer", !OfferParser.looksLikeOffer(bonusBanner))
         check("accept button on its own line is an offer", OfferParser.looksLikeOffer("something\n  Accept  \nmore"))
-        val mapScreen = "Scheduled ride\n45 min · 82 km\nYou're online\nWe're looking for rides.\nEarnings Goal\n\$25.40\nAccept"
-        check("strict: pay after the trip details is refused", OfferParser.parse(mapScreen, SourceApp.LYFT, strict = true) is ParseResult.Unreadable)
+        // Lyft really hands over the pay after the trip lines (seen 30 Dec 2026), so the
+        // map page is now kept out by having no offer button, not by where the pay sits.
+        val mapScreen = "Scheduled ride\n45 min · 82 km\nYou're online\nWe're looking for rides.\nEarnings Goal\n\$25.40\nGo offline"
+        check("map page with a price and a distance is not an offer", !OfferParser.looksLikeOffer(mapScreen))
         val farPay = "\$25.40 earned today\n" + "x".repeat(400) + "\n45 min · 82 km\nAccept"
         check("strict: pay far away from the trip details is refused", OfferParser.parse(farPay, SourceApp.LYFT, strict = true) is ParseResult.Unreadable)
         check("strict still reads the lyft in-app offer", OfferParser.parse(lyftInApp, SourceApp.LYFT, strict = true) is ParseResult.Ok)
@@ -242,6 +244,29 @@ object SelfCheck {
         check("button: Add to queue", OfferParser.looksLikeOffer("Add to queue"))
         check("button: banner sentence is not a button", !OfferParser.looksLikeOffer("Accept your next ride to get it"))
         check("button: address is not a button", !OfferParser.looksLikeOffer("Addison Rd NW, Edmonton"))
+
+        // --- what the phone really hands over for a Lyft offer: trip lines first, pay after (30 Dec 2026) ---
+        val lyftAsHanded = listOf(
+            "Map", "Reject ride", "5 mins \u2022 1.6 km", "150 Ave NW & 95A St NW, Edmonton",
+            "8 mins \u2022 3.8 km", "140 Ave NW & 66 St NW, Edmonton", "Priority Mode ride",
+            "You gave them 5 stars on last ride", "Helen", "5.0", "Lyft", "\$4.20",
+            "\$19.38/hr est. rate for this ride", "Accept",
+            "Showing a Map created with MapLibre. Scroll by dragging two fingers. Zoom by pinching two fingers.",
+        ).joinToString("\n")
+        check("lyft as handed: has a button", OfferParser.looksLikeOffer(lyftAsHanded))
+        val handed = (OfferParser.parse(lyftAsHanded, SourceApp.LYFT, strict = true) as? ParseResult.Ok)?.offer
+        check("lyft as handed: read in auto mode", handed != null && near(handed.pay, 4.20) && near(handed.totalKm, 5.4) && near(handed.totalMin, 13.0), "$handed")
+        val payFarAfter = "3 mins - 1 km\n" + "x".repeat(400) + "\n\$9.00\nAccept"
+        check("auto mode: pay far after the trip lines is refused", OfferParser.parse(payFarAfter, SourceApp.LYFT, strict = true) is ParseResult.Unreadable)
+
+        // --- Lyft's home page while offline, as the phone hands it over: scheduled rides with prices, no offer ---
+        val lyftHome = listOf(
+            "You're offline", "You won't receive any ride requests", "Priority Mode", "Earnings Goal", "\$36 of \$1,400",
+            "SUGGESTED SCHEDULED RIDE", "\$12.11 Lyft ride", "19 mins \u2022 10.9 km", "2:30 p.m.", "2:48 p.m.",
+            "SUGGESTED SCHEDULED RIDE", "\$9.12 Lyft ride", "14 mins \u2022 7 km", "View all 27 opportunities",
+            "Go Online", "Open menu", "\$36.21", "Messages", "Access Safety Tools",
+        ).joinToString("\n")
+        check("lyft home page is not an offer", !OfferParser.looksLikeOffer(lyftHome))
 
         // --- car cost and the goal suggestion ---
         check("car cost", near(CarCost.perKm(1.02, 10.0, 0.19), 0.29), "${CarCost.perKm(1.02, 10.0, 0.19)}")

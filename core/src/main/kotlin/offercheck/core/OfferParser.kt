@@ -76,8 +76,8 @@ object OfferParser {
     private data class Leg(val minutes: Double?, val km: Double, val start: Int, val end: Int)
 
     /**
-     * @param strict used by auto-check: the pay has to come before the trip
-     * details and close to them, the way a real offer is laid out. The tap
+     * @param strict used by auto-check: the pay has to sit close to the trip
+     * details, just before or just after them, the way a real offer is. The tap
      * button uses the relaxed mode so it can also read reservations.
      */
     fun parse(rawText: String, hint: SourceApp = SourceApp.UNKNOWN, strict: Boolean = false): ParseResult {
@@ -92,9 +92,9 @@ object OfferParser {
         if (legs.isEmpty()) legs = looseLegs(text)
         if (legs.isEmpty()) return ParseResult.Unreadable("no time or distance found")
 
-        val pay = findPay(text, legs.first().start, strict)
+        val pay = findPay(text, legs.first().start, legs.last().end, strict)
             ?: return ParseResult.Unreadable(
-                if (strict) "no pay amount just before the trip details" else "no pay amount found",
+                if (strict) "no pay amount next to the trip details" else "no pay amount found",
             )
 
         val totalKm = legs.sumOf { it.km }
@@ -141,7 +141,7 @@ object OfferParser {
         }
     }
 
-    private fun findPay(text: String, firstLegStart: Int, strict: Boolean): Double? {
+    private fun findPay(text: String, firstLegStart: Int, lastLegEnd: Int, strict: Boolean): Double? {
         val amounts = moneyRe.findAll(text)
             .filter { it.groupValues[1].isEmpty() && it.groupValues[3].isEmpty() }
             .mapNotNull { m -> num(m.groupValues[2])?.let { it to m.range.first } }
@@ -149,7 +149,11 @@ object OfferParser {
         if (amounts.isEmpty()) return null
         if (strict) {
             val near = amounts.filter { it.second < firstLegStart && firstLegStart - it.second <= MAX_PAY_GAP }
-            return if (near.isEmpty()) null else near.maxOf { it.first }
+            if (near.isNotEmpty()) return near.maxOf { it.first }
+            // Lyft's own screen hands over the trip lines first and the pay
+            // after them, even though the pay is drawn on top.
+            val after = amounts.filter { it.second >= lastLegEnd && it.second - lastLegEnd <= MAX_PAY_GAP }
+            return if (after.isEmpty()) null else after.maxOf { it.first }
         }
         val beforeLegs = amounts.filter { it.second < firstLegStart }
         return (if (beforeLegs.isNotEmpty()) beforeLegs else amounts).maxOf { it.first }
