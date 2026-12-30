@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Drawing the practice offer over other apps. The driver allows it once in Settings. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- Keeps the app alive while it waits to show a popup after the driver has switched apps. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- Declared only so the "practice is running" notice can be shown if the driver turns it on. It is never asked for. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- "Both at once": each practice app has to be able to see the other one (Android 11 and later). -->
+    <queries>
+        <package android:name="app.offercheck.practice.lyft" />
+        <package android:name="app.offercheck.practice.uber" />
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:icon="@android:drawable/sym_def_app_icon"
+        android:label="${appLabel}"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+
+        <activity
+            android:name=".HomeActivity"
+            android:exported="true"
+            android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".OfferActivity"
+            android:exported="false" />
+
+        <!-- Exported so the other practice app can ask this one to show its popup at the same moment. -->
+        <service
+            android:name=".PopupService"
+            android:exported="true"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Shows a practice ride offer over other apps, for testing a screen reader" />
+        </service>
+    </application>
+
+</manifest>

@@ -3,7 +3,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val buildNumber = (System.getenv("GITHUB_RUN_NUMBER") ?: "7").toInt()
+val buildNumber = (System.getenv("GITHUB_RUN_NUMBER") ?: "8").toInt()
 
 android {
     namespace = "app.offercheck"

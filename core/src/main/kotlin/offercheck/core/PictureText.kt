@@ -57,7 +57,7 @@ object PictureText {
     fun looksLikeUber(text: String): Boolean = uberLeg.findAll(text).count() >= 2
 
     /**
-     * Cuts whole-screen text down to just the Uber offer: a few lines above its
+     * Cuts whole-screen text down to just the Uber offer: three lines above its
      * first trip line (the pay sits there) to a few lines below its last one
      * (the drop-off and the button). Whatever another app shows above or below
      * the popup is left out, so its numbers cannot leak into the rating.
@@ -67,7 +67,7 @@ object PictureText {
         val first = lines.indexOfFirst { uberLeg.containsMatchIn(it) }
         val last = lines.indexOfLast { uberLeg.containsMatchIn(it) }
         if (first < 0) return text
-        val from = (first - 5).coerceAtLeast(0)
+        val from = (first - 3).coerceAtLeast(0)
         val to = (last + 4).coerceAtMost(lines.size - 1)
         return lines.subList(from, to + 1).joinToString("\n")
     }

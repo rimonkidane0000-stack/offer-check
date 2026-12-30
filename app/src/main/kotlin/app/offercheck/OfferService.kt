@@ -3,9 +3,11 @@ package app.offercheck
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.view.Display
@@ -72,6 +74,7 @@ class OfferService : AccessibilityService() {
     private var quietLooks = 0
     private var burstUntil = 0L
     private var uberSeenAt = 0L
+    private var idleLook = false
 
     /** Uber is on screen now, or was within the last half hour, so an Uber popup can turn up at any time. */
     private fun uberAround(now: Long) = uberOnScreen || (uberSeenAt > 0L && now - uberSeenAt < UBER_SEEN_MS)
@@ -92,6 +95,7 @@ class OfferService : AccessibilityService() {
         Hub.service = this
         settingsChanged()
         warmUpReader()
+        schedulePictureTick(SLEEP_POLL_MS)
     }
 
     /** Loads the picture reader now, so the first Uber offer is not slowed down by it. */
@@ -132,6 +136,9 @@ class OfferService : AccessibilityService() {
                 burstUntil = t + BURST_MS
                 schedulePictureTick(FIRST_PICTURE_DELAY_MS)
             }
+            // A Lyft popup may also arrive without Lyft's name on the event.
+            handler.removeCallbacks(scan)
+            handler.postDelayed(scan, SCAN_DELAY_MS)
         }
         val pkg = event.packageName?.toString() ?: return
         val app = appFor(pkg)
@@ -190,7 +197,8 @@ class OfferService : AccessibilityService() {
         } else if (pictureBusy) {
             say("Still reading the Uber screen. Tap again in a second.")
         } else {
-            say("Reading the Uber screen\u2026")
+            // The "reading" message is put up only after the snapshot is taken,
+            // so it cannot cover part of the offer in the picture.
             // Android refuses two snapshots too close together, and the automatic
             // loop may have just taken one, so wait out the gap first.
             val wait = pictureIntervalMs - (SystemClock.uptimeMillis() - lastPictureAt)
@@ -203,8 +211,8 @@ class OfferService : AccessibilityService() {
         }
     }
 
-    private fun say(message: String) {
-        notice?.show(message)
+    private fun say(message: String, forMs: Long = 3000) {
+        notice?.show(message, forMs)
     }
 
     private fun nothingToRate() {
@@ -259,6 +267,11 @@ class OfferService : AccessibilityService() {
             // A real offer is gone within seconds. If the very same one is
             // still being read long after, it is a leftover and is ignored
             // until something new arrives.
+            if (offer == null) {
+                // The offer went away, so the same offer coming back later
+                // (Lyft re-sends them) is a fresh one, not a leftover.
+                track.autoKey = null
+            }
             if (offer != null) {
                 val key = keyOf(offer)
                 if (key != track.autoKey) {
@@ -401,11 +414,36 @@ class OfferService : AccessibilityService() {
         if (tracks.isEmpty() || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         val now = SystemClock.uptimeMillis()
         val boxShowing = tracks[SourceApp.UBER]?.box?.visible == true
+        // A snapshot whose answer never came back must not block the loop for good.
+        if (pictureBusy && now - lastPictureAt > BUSY_LIMIT_MS) pictureBusy = false
         val active = now - lastUberEventAt < UBER_ACTIVE_MS || boxShowing || now < burstUntil
-        if (!active) return
+        if (!active) {
+            // Nothing is telling the app that Uber is doing anything. A popup can
+            // still arrive without Android announcing it, so while Uber is around
+            // and the screen is on, take one cheap look every so often anyway.
+            refreshWindows()
+            val screenOn = try {
+                (getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
+            } catch (e: Exception) {
+                true
+            }
+            if (uberAround(now) && screenOn) {
+                if (!pictureBusy && now - lastPictureAt >= IDLE_POLL_MS) {
+                    idleLook = true
+                    readUberFromPicture(manual = false)
+                }
+                schedulePictureTick(IDLE_POLL_MS)
+            } else {
+                schedulePictureTick(SLEEP_POLL_MS)
+            }
+            return
+        }
         if (!pictureBusy && now - lastPictureAt >= pictureIntervalMs && now - uberTextOfferAt > 2000L) {
             refreshWindows()
-            if (uberAround(now)) readUberFromPicture(manual = false)
+            if (uberAround(now)) {
+                idleLook = false
+                readUberFromPicture(manual = false)
+            }
         }
         // Nothing has changed for a while and no box is up: look a little less
         // often to save battery. The moment something changes it speeds up again.
@@ -460,7 +498,7 @@ class OfferService : AccessibilityService() {
         if (a == null || a.size != b.size) return true
         var differ = 0
         for (i in b.indices) if (a[i] != b[i]) differ++
-        return differ * 8 >= b.size
+        return differ * 16 >= b.size
     }
 
     private fun readUberFromPicture(manual: Boolean) {
@@ -487,6 +525,7 @@ class OfferService : AccessibilityService() {
                             if (manual) say("Could not read the Uber screen. Try again.")
                             return
                         }
+                        if (manual) say("Reading the Uber screen\u2026", 1200)
                         if (!manual) {
                             val now = SystemClock.uptimeMillis()
                             val band = try {
@@ -496,7 +535,10 @@ class OfferService : AccessibilityService() {
                             }
                             val boxShowing = tracks[SourceApp.UBER]?.box?.visible == true
                             val same = band != null && !bandChanged(lastBand, band)
-                            if (same && !boxShowing && now - lastReadAt < FORCED_READ_MS) {
+                            // An idle look reads the text only when the screen has changed
+                            // (or every few seconds as a safety net), to go easy on the battery.
+                            val forcedMs = if (idleLook) IDLE_FORCED_READ_MS else FORCED_READ_MS
+                            if (same && !boxShowing && now - lastReadAt < forcedMs) {
                                 bitmap.recycle()
                                 pictureBusy = false
                                 quietLooks++
@@ -567,7 +609,10 @@ class OfferService : AccessibilityService() {
                 for (line in block.lines) {
                     val box = line.boundingBox ?: continue
                     val owner = ownerOf(box, rects)
-                    if (owner == packageName || appFor(owner) == SourceApp.LYFT) continue
+                    // Only this app's own boxes are left out. A popup Android does
+                    // not name can sit over any app, Lyft included; uberBlock()
+                    // below keeps just the lines around Uber's own trip format.
+                    if (owner == packageName) continue
                     all.add(box to line.text)
                 }
             }
@@ -695,7 +740,11 @@ class OfferService : AccessibilityService() {
         private const val QUIET_PICTURE_MS = 700L
         private const val BURST_MS = 3000L
         private const val UBER_SEEN_MS = 30L * 60L * 1000L
-        private const val FORCED_READ_MS = 2500L
+        private const val FORCED_READ_MS = 1500L
+        private const val IDLE_POLL_MS = 1200L
+        private const val IDLE_FORCED_READ_MS = 6000L
+        private const val SLEEP_POLL_MS = 5000L
+        private const val BUSY_LIMIT_MS = 4000L
         private const val BAND_COLS = 16
         private const val BAND_ROWS = 6
         private const val MAX_DEPTH = 40

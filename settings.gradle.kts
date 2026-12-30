@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "offer-check"
-include(":core", ":app")
+include(":core", ":app", ":practice")
