@@ -166,6 +166,10 @@ class OfferService : AccessibilityService() {
             val sb = StringBuilder()
             collect(root, sb, 0)
             val text = sb.toString()
+            Hub.lastScanChars[app.name] = text.length
+            if (text.contains('$') && text.contains("km", ignoreCase = true)) {
+                Hub.lastMoneyScreen[app.name] = text
+            }
             if (auto && !OfferParser.looksLikeOffer(text)) continue
             when (val result = OfferParser.parse(text, app, strict = auto)) {
                 is ParseResult.Ok -> {

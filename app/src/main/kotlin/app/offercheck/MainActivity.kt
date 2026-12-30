@@ -20,6 +20,7 @@ class MainActivity : Activity() {
     private lateinit var numbers: TextView
     private lateinit var lastRead: TextView
     private lateinit var failed: TextView
+    private lateinit var seen: TextView
     private lateinit var voiceSwitch: Switch
     private lateinit var bubbleSwitch: Switch
 
@@ -98,6 +99,18 @@ class MainActivity : Activity() {
         failed = Ui.text(this, "", 14f, Ui.GREY)
         col.addView(failed, Ui.spaced(this, 6))
         col.addView(Ui.button(this, "Copy the last one") { copy(Hub.lastFailed()) }, Ui.spaced(this, 8))
+
+        col.addView(Ui.text(this, "What each app let it read", 16f, bold = true), Ui.spaced(this, 24))
+        seen = Ui.text(this, "", 14f, Ui.GREY)
+        col.addView(seen, Ui.spaced(this, 6))
+        col.addView(
+            Ui.button(this, "Copy the last Uber screen with a price") { copy(Hub.lastMoneyScreen["UBER"]) },
+            Ui.spaced(this, 8),
+        )
+        col.addView(
+            Ui.button(this, "Copy the last Lyft screen with a price") { copy(Hub.lastMoneyScreen["LYFT"]) },
+            Ui.spaced(this, 8),
+        )
         col.addView(
             Ui.text(
                 this,
@@ -131,6 +144,10 @@ class MainActivity : Activity() {
         if (bubbleSwitch.isChecked != extras.bubbleOn) bubbleSwitch.isChecked = extras.bubbleOn
 
         lastRead.text = Hub.lastRead ?: "None yet since the app started."
+        val uberChars = Hub.lastScanChars["UBER"]
+        val lyftChars = Hub.lastScanChars["LYFT"]
+        seen.text = "Uber: " + (if (uberChars == null) "nothing scanned yet" else "$uberChars characters on its last screen") +
+            "\nLyft: " + (if (lyftChars == null) "nothing scanned yet" else "$lyftChars characters on its last screen")
         val n = Hub.failedCount()
         failed.text = if (n == 0) "None. Good." else "$n kept in memory (the last 5 at most)."
     }

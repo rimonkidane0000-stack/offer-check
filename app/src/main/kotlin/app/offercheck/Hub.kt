@@ -24,6 +24,12 @@ object Hub {
     @Volatile
     var lastRatedText: String? = null
 
+    /** How much text the last scan got from each app, e.g. "UBER" to 0 when Uber exposes nothing. */
+    val lastScanChars = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    /** The last screen from each app that had both a dollar amount and a distance on it. */
+    val lastMoneyScreen = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     private const val KEEP = 5
     private val failed = ArrayDeque<String>()
 
