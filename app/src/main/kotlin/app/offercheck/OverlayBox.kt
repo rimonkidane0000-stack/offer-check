@@ -13,7 +13,6 @@ import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import offercheck.core.Level
 import offercheck.core.ParsedOffer
 import offercheck.core.Rating
 import offercheck.core.Settings
@@ -94,7 +93,7 @@ class OverlayBox(private val ctx: Context) {
     // ---- the box ----
 
     private fun buildBox(r: Rating): View {
-        val (bg, fg) = colours(r.level)
+        val (bg, fg) = LevelStyle.colours(r.level)
         val row = LinearLayout(ctx)
         row.orientation = LinearLayout.HORIZONTAL
         row.gravity = Gravity.CENTER_VERTICAL
@@ -106,7 +105,7 @@ class OverlayBox(private val ctx: Context) {
         val thumb = ImageView(ctx)
         thumb.setImageResource(R.drawable.ic_thumb)
         thumb.setColorFilter(fg)
-        thumb.rotation = thumbRotation(r.level)
+        thumb.rotation = LevelStyle.thumbRotation(r.level)
         row.addView(thumb, LinearLayout.LayoutParams(dp(42), dp(42)))
 
         val col = LinearLayout(ctx)
@@ -122,7 +121,7 @@ class OverlayBox(private val ctx: Context) {
     // ---- the full card ----
 
     private fun buildCard(offer: ParsedOffer, r: Rating, s: Settings): View {
-        val (bg, fg) = colours(r.level)
+        val (bg, fg) = LevelStyle.colours(r.level)
 
         val outer = LinearLayout(ctx)
         outer.orientation = LinearLayout.VERTICAL
@@ -223,21 +222,6 @@ class OverlayBox(private val ctx: Context) {
         d.setColor(colour)
         d.cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
         return d
-    }
-
-    private fun colours(level: Level): Pair<Int, Int> = when (level) {
-        Level.EXCELLENT -> Color.parseColor("#15803D") to Color.WHITE
-        Level.GOOD -> Color.parseColor("#86D993") to Color.parseColor("#0B2E13")
-        Level.FAIR -> Color.parseColor("#F5B400") to Color.parseColor("#1A1300")
-        Level.BELOW_GOAL -> Color.parseColor("#F08A24") to Color.parseColor("#2A1400")
-        Level.BAD -> Color.parseColor("#C62828") to Color.WHITE
-    }
-
-    /** Thumb up for the two green levels, sideways for fair, down for the two worst. */
-    private fun thumbRotation(level: Level): Float = when (level) {
-        Level.EXCELLENT, Level.GOOD -> 0f
-        Level.FAIR -> 90f
-        Level.BELOW_GOAL, Level.BAD -> 180f
     }
 
     private fun money(x: Double) = String.format(Locale.US, "$%.2f", x)

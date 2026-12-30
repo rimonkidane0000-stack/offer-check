@@ -3,19 +3,26 @@ package app.offercheck
 import offercheck.core.Settings
 
 /**
- * Shared state between the screen-reading service and the app screen.
- * Everything here lives in memory only and is gone when the app stops.
+ * Shared state between the screen-reading service and the app screens.
+ * The diagnostic texts here live in memory only and are gone when the app stops.
  */
 object Hub {
     @Volatile
     var service: OfferService? = null
 
-    /** Part 1 uses the driver's agreed numbers. The settings screens come in Part 2. */
     @Volatile
     var settings: Settings = Settings()
 
     @Volatile
+    var extras: Prefs.Extras = Prefs.Extras()
+
+    /** One-line summary of the last offer that got a rating. */
+    @Volatile
     var lastRead: String? = null
+
+    /** The raw screen text behind the last rating, so a wrong rating can be reported. */
+    @Volatile
+    var lastRatedText: String? = null
 
     private const val KEEP = 5
     private val failed = ArrayDeque<String>()

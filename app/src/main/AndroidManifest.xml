@@ -16,6 +16,15 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".LevelsActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
         <service
             android:name=".OfferService"
             android:exported="true"

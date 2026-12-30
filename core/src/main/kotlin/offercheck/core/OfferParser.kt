@@ -50,17 +50,29 @@ object OfferParser {
         RegexOption.IGNORE_CASE,
     )
 
-    private val offerWords = Regex("""\b(accept|decline|open app|match)\b""", RegexOption.IGNORE_CASE)
+    private val offerButtons = setOf("accept", "decline", "open app", "match")
 
     /**
-     * True when the screen has a button an offer has. Used by auto-check so a
-     * trip in progress or an earnings page is not rated as if it were an offer.
+     * True when the screen has a button an offer has: a line that is exactly
+     * "Accept", "Decline", "Open app" or "Match". A sentence that merely
+     * contains one of those words ("Accept your next ride to get it") does not
+     * count. Used by auto-check so the map, a trip in progress or an earnings
+     * page is not rated as if it were an offer.
      */
-    fun looksLikeOffer(text: String): Boolean = offerWords.containsMatchIn(text)
+    fun looksLikeOffer(text: String): Boolean =
+        text.lineSequence().any { it.trim().lowercase() in offerButtons }
+
+    /** In strict mode the pay must sit this close before the first time-and-distance line. */
+    private const val MAX_PAY_GAP = 300
 
     private data class Leg(val minutes: Double?, val km: Double, val start: Int, val end: Int)
 
-    fun parse(rawText: String, hint: SourceApp = SourceApp.UNKNOWN): ParseResult {
+    /**
+     * @param strict used by auto-check: the pay has to come before the trip
+     * details and close to them, the way a real offer is laid out. The tap
+     * button uses the relaxed mode so it can also read reservations.
+     */
+    fun parse(rawText: String, hint: SourceApp = SourceApp.UNKNOWN, strict: Boolean = false): ParseResult {
         val text = rawText.replace('\u00A0', ' ').replace('\u202F', ' ')
 
         var legs = legRe.findAll(text).mapNotNull { m ->
@@ -72,8 +84,10 @@ object OfferParser {
         if (legs.isEmpty()) legs = looseLegs(text)
         if (legs.isEmpty()) return ParseResult.Unreadable("no time or distance found")
 
-        val pay = findPay(text, legs.first().start)
-            ?: return ParseResult.Unreadable("no pay amount found")
+        val pay = findPay(text, legs.first().start, strict)
+            ?: return ParseResult.Unreadable(
+                if (strict) "no pay amount just before the trip details" else "no pay amount found",
+            )
 
         val totalKm = legs.sumOf { it.km }
         val totalMin = if (legs.all { it.minutes != null }) legs.sumOf { it.minutes!! } else null
@@ -119,12 +133,16 @@ object OfferParser {
         }
     }
 
-    private fun findPay(text: String, firstLegStart: Int): Double? {
+    private fun findPay(text: String, firstLegStart: Int, strict: Boolean): Double? {
         val amounts = moneyRe.findAll(text)
             .filter { it.groupValues[1].isEmpty() && it.groupValues[3].isEmpty() }
             .mapNotNull { m -> num(m.groupValues[2])?.let { it to m.range.first } }
             .toList()
         if (amounts.isEmpty()) return null
+        if (strict) {
+            val near = amounts.filter { it.second < firstLegStart && firstLegStart - it.second <= MAX_PAY_GAP }
+            return if (near.isEmpty()) null else near.maxOf { it.first }
+        }
         val beforeLegs = amounts.filter { it.second < firstLegStart }
         return (if (beforeLegs.isNotEmpty()) beforeLegs else amounts).maxOf { it.first }
     }

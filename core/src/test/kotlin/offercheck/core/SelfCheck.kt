@@ -162,6 +162,19 @@ object SelfCheck {
             !OfferParser.looksLikeOffer("Dropping off Sam\n$23.50 earned today\n5 min · 2.3 km\nNavigate"),
         )
 
+        // --- false alarms seen on the Lyft map screen on 30 Dec 2026 ---
+        val bonusBanner = "You unlocked a 10% bonus\nAccept your next ride to get it\n10% Turbo\nUnlocked\nPriority Mode\nTurn on"
+        check("a bonus banner that says Accept is not an offer", !OfferParser.looksLikeOffer(bonusBanner))
+        check("accept button on its own line is an offer", OfferParser.looksLikeOffer("something\n  Accept  \nmore"))
+        val mapScreen = "Scheduled ride\n45 min · 82 km\nYou're online\nWe're looking for rides.\nEarnings Goal\n\$25.40\nAccept"
+        check("strict: pay after the trip details is refused", OfferParser.parse(mapScreen, SourceApp.LYFT, strict = true) is ParseResult.Unreadable)
+        val farPay = "\$25.40 earned today\n" + "x".repeat(400) + "\n45 min · 82 km\nAccept"
+        check("strict: pay far away from the trip details is refused", OfferParser.parse(farPay, SourceApp.LYFT, strict = true) is ParseResult.Unreadable)
+        check("strict still reads the lyft in-app offer", OfferParser.parse(lyftInApp, SourceApp.LYFT, strict = true) is ParseResult.Ok)
+        check("strict still reads the lyft popup", OfferParser.parse(lyftPopup, SourceApp.LYFT, strict = true) is ParseResult.Ok)
+        check("strict still reads the uber popup", OfferParser.parse(uberPopup, SourceApp.UBER, strict = true) is ParseResult.Ok)
+        check("relaxed mode still reads a reservation", OfferParser.parse("Reserved ride\n32.5 km\n\$45.00") is ParseResult.Ok)
+
         // --- levels: the answer is the lower of the two ---
         val traffic = ParsedOffer(SourceApp.LYFT, 10.0, null, null, 30.0, 4.0, null)
         val rt = Rater.rate(traffic, s)

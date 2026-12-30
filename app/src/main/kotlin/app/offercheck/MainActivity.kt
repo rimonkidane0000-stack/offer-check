@@ -6,59 +6,43 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
-import android.graphics.Typeface
 import android.os.Bundle
 import android.provider.Settings
 import android.util.TypedValue
-import android.view.ViewGroup
-import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
-import java.util.Locale
 
-/** Part 1 screen: turn screen reading on, see a sample box, and see what failed to read. */
+/** The app's first screen: status, the driver's numbers, the switches and the diagnostics. */
 class MainActivity : Activity() {
 
     private lateinit var status: TextView
+    private lateinit var numbers: TextView
     private lateinit var lastRead: TextView
     private lateinit var failed: TextView
+    private lateinit var voiceSwitch: Switch
+    private lateinit var bubbleSwitch: Switch
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Prefs.refreshHub(this)
 
-        val col = LinearLayout(this)
-        col.orientation = LinearLayout.VERTICAL
-        col.setPadding(dp(20), dp(28), dp(20), dp(28))
-        col.setBackgroundColor(Color.parseColor("#0E0F11"))
-
-        col.addView(text("Offer Check", 26f, Color.WHITE, bold = true))
-        col.addView(text("Build ${packageManager.getPackageInfo(packageName, 0).versionName}", 13f, GREY, bold = false))
-
-        status = text("", 16f, Color.WHITE, bold = true)
-        col.addView(status, spaced(20))
-
+        val col = Ui.column(this)
+        col.addView(Ui.text(this, "Offer Check", 26f, bold = true))
         col.addView(
-            button("Turn on screen reading") {
+            Ui.text(this, "Build ${packageManager.getPackageInfo(packageName, 0).versionName}", 13f, Ui.GREY),
+        )
+
+        status = Ui.text(this, "", 16f, bold = true)
+        col.addView(status, Ui.spaced(this, 20))
+        col.addView(
+            Ui.button(this, "Turn on screen reading") {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             },
-            spaced(12),
+            Ui.spaced(this, 8),
         )
         col.addView(
-            text(
-                "In the list that opens, tap Offer Check and switch it on. If Android says the setting is " +
-                    "restricted, open this app's App info page, tap the three dots at the top right and " +
-                    "choose Allow restricted settings, then try again.",
-                14f,
-                GREY,
-                bold = false,
-            ),
-            spaced(8),
-        )
-
-        col.addView(
-            button("Show a sample box") {
+            Ui.button(this, "Show a sample box") {
                 val service = Hub.service
                 if (service == null) {
                     Toast.makeText(this, "Turn on screen reading first", Toast.LENGTH_LONG).show()
@@ -66,101 +50,106 @@ class MainActivity : Activity() {
                     service.showSample()
                 }
             },
-            spaced(20),
-        )
-        col.addView(
-            text("Shows the box for 8 seconds using a real offer from 30 December. Tap the box to open the full card.", 14f, GREY, bold = false),
-            spaced(8),
+            Ui.spaced(this, 8),
         )
 
-        val s = Hub.settings
-        col.addView(text("Your numbers in this build", 16f, Color.WHITE, bold = true), spaced(24))
+        // --- the driver's numbers ---
+        col.addView(Ui.text(this, "Your numbers", 16f, bold = true), Ui.spaced(this, 24))
+        numbers = Ui.text(this, "", 14f, Ui.GREY)
+        col.addView(numbers, Ui.spaced(this, 6))
         col.addView(
-            text(
-                String.format(
-                    Locale.US,
-                    "Goal: $%.2f per km and $%.0f per hour\nCar cost: $%.2f per km\nLowest pay: $%.0f\n" +
-                        "Changing these from inside the app comes in Part 2.",
-                    s.levels.perKm[1],
-                    s.levels.perHour[1],
-                    s.carCostPerKm,
-                    s.lowestPay ?: 0.0,
-                ),
-                14f,
-                GREY,
-                bold = false,
-            ),
-            spaced(8),
+            Ui.button(this, "My levels") { startActivity(Intent(this, LevelsActivity::class.java)) },
+            Ui.spaced(this, 8),
+        )
+        col.addView(
+            Ui.button(this, "Car cost and more") { startActivity(Intent(this, SettingsActivity::class.java)) },
+            Ui.spaced(this, 8),
         )
 
-        col.addView(text("Last offer read", 16f, Color.WHITE, bold = true), spaced(24))
-        lastRead = text("", 14f, GREY, bold = false)
-        col.addView(lastRead, spaced(8))
+        // --- switches ---
+        col.addView(Ui.text(this, "Options", 16f, bold = true), Ui.spaced(this, 24))
+        voiceSwitch = switch("Read the answer out loud")
+        voiceSwitch.setOnCheckedChangeListener { _, on ->
+            val now = Prefs.extras(this).copy(voiceOn = on)
+            Prefs.saveExtras(this, now)
+            Prefs.refreshHub(this)
+        }
+        col.addView(voiceSwitch, Ui.spaced(this, 6))
+        bubbleSwitch = switch("Floating button for checking by hand")
+        bubbleSwitch.setOnCheckedChangeListener { _, on ->
+            val now = Prefs.extras(this).copy(bubbleOn = on)
+            Prefs.saveExtras(this, now)
+            Prefs.refreshHub(this)
+        }
+        col.addView(bubbleSwitch, Ui.spaced(this, 6))
 
-        col.addView(text("Offers it could not read", 16f, Color.WHITE, bold = true), spaced(24))
-        failed = text("", 14f, GREY, bold = false)
-        col.addView(failed, spaced(8))
+        // --- diagnostics ---
+        col.addView(Ui.text(this, "Last offer read", 16f, bold = true), Ui.spaced(this, 24))
+        lastRead = Ui.text(this, "", 14f, Ui.GREY)
+        col.addView(lastRead, Ui.spaced(this, 6))
         col.addView(
-            button("Copy the last one") {
-                val entry = Hub.lastFailed()
-                if (entry == null) {
-                    Toast.makeText(this, "Nothing to copy", Toast.LENGTH_SHORT).show()
-                } else {
-                    val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newPlainText("Offer Check", entry))
-                    Toast.makeText(this, "Copied. It may contain a rider name and addresses.", Toast.LENGTH_LONG).show()
-                }
+            Ui.button(this, "Wrong rating? Copy what it read") {
+                copy(Hub.lastRatedText)
             },
-            spaced(8),
+            Ui.spaced(this, 8),
         )
 
-        val scroll = ScrollView(this)
-        scroll.setBackgroundColor(Color.parseColor("#0E0F11"))
-        scroll.addView(col)
-        setContentView(scroll)
+        col.addView(Ui.text(this, "Offers it could not read", 16f, bold = true), Ui.spaced(this, 24))
+        failed = Ui.text(this, "", 14f, Ui.GREY)
+        col.addView(failed, Ui.spaced(this, 6))
+        col.addView(Ui.button(this, "Copy the last one") { copy(Hub.lastFailed()) }, Ui.spaced(this, 8))
+        col.addView(
+            Ui.text(
+                this,
+                "Copied text is what was on the Lyft or Uber screen, so it may contain a rider's name and " +
+                    "addresses. It stays in memory only and is erased when the app stops.",
+                13f,
+                Ui.DIM,
+            ),
+            Ui.spaced(this, 8),
+        )
+
+        setContentView(Ui.scroll(this, col))
     }
 
     override fun onResume() {
         super.onResume()
+        Prefs.refreshHub(this)
         val on = Hub.service != null
         status.text = if (on) "Screen reading is ON" else "Screen reading is OFF"
         status.setTextColor(if (on) Color.parseColor("#86D993") else Color.parseColor("#FF9A9A"))
+
+        val s = Hub.settings
+        val lowest = s.lowestPay
+        numbers.text = "Goal: ${Ui.money(s.levels.perKm[1])} per km and ${Ui.dollars(s.levels.perHour[1])} per hour\n" +
+            "Car cost: ${Ui.money(s.carCostPerKm)} per km\n" +
+            "Lowest pay: " + (if (lowest == null) "off" else Ui.dollars(lowest)) + "\n" +
+            "Dead-end areas: " + (if (s.deadEndAreas.isEmpty()) "none" else s.deadEndAreas.joinToString(", "))
+
+        val extras = Hub.extras
+        if (voiceSwitch.isChecked != extras.voiceOn) voiceSwitch.isChecked = extras.voiceOn
+        if (bubbleSwitch.isChecked != extras.bubbleOn) bubbleSwitch.isChecked = extras.bubbleOn
+
         lastRead.text = Hub.lastRead ?: "None yet since the app started."
         val n = Hub.failedCount()
-        failed.text = if (n == 0) {
-            "None. Good."
-        } else {
-            "$n kept in memory (the last 5 at most). They are erased when the app stops."
+        failed.text = if (n == 0) "None. Good." else "$n kept in memory (the last 5 at most)."
+    }
+
+    private fun switch(label: String): Switch {
+        val s = Switch(this)
+        s.text = label
+        s.setTextColor(Ui.GREY)
+        s.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        return s
+    }
+
+    private fun copy(text: String?) {
+        if (text == null) {
+            Toast.makeText(this, "Nothing to copy yet", Toast.LENGTH_SHORT).show()
+            return
         }
-    }
-
-    private fun text(value: String, sp: Float, colour: Int, bold: Boolean): TextView {
-        val t = TextView(this)
-        t.text = value
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
-        t.setTextColor(colour)
-        if (bold) t.typeface = Typeface.DEFAULT_BOLD
-        return t
-    }
-
-    private fun button(label: String, onTap: () -> Unit): Button {
-        val b = Button(this)
-        b.text = label
-        b.isAllCaps = false
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-        b.setOnClickListener { onTap() }
-        return b
-    }
-
-    private fun spaced(topDp: Int): LinearLayout.LayoutParams {
-        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        lp.topMargin = dp(topDp)
-        return lp
-    }
-
-    private fun dp(v: Int) = (v * resources.displayMetrics.density + 0.5f).toInt()
-
-    companion object {
-        private val GREY = Color.parseColor("#D0D3D9")
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Offer Check", text))
+        Toast.makeText(this, "Copied. It may contain a rider name and addresses.", Toast.LENGTH_LONG).show()
     }
 }
