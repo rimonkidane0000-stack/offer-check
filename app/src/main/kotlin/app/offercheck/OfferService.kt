@@ -425,7 +425,14 @@ class OfferService : AccessibilityService() {
                 // two snapshots in a row give the same numbers.
                 // An Uber offer always has a pickup part and a trip part. If only
                 // one was read, something covered the other: do not rate it.
-                if (!manual && result.offer.pickupKm == null) {
+                val o = result.offer
+                if (o.totalMin == null || o.pay / o.totalKm > MAX_SANE_PER_KM) {
+                    // Not an offer: for example the earnings total at the top of
+                    // Uber's map next to a distance on the map ("$10.33" and "0.1 km").
+                    lastPictureKey = null
+                    Hub.noteUnreadable("UBER (picture)", "numbers on screen are not an offer", joined)
+                    if (manual) nothingToRate()
+                } else if (!manual && result.offer.pickupKm == null) {
                     lastPictureKey = null
                     Hub.noteUnreadable("UBER (picture)", "only one part of the trip was read", joined)
                 } else if (manual || key == lastPictureKey) {
@@ -469,6 +476,7 @@ class OfferService : AccessibilityService() {
     }
 
     companion object {
+        private const val MAX_SANE_PER_KM = 40.0
         private const val SCAN_DELAY_MS = 200L
         private const val RESCAN_MS = 1000L
         private const val HOLD_MS = 8000L
