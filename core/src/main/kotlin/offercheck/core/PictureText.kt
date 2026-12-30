@@ -41,4 +41,9 @@ object PictureText {
         val readable = numberWithDistance.findAll(text).count()
         return distances > 0 && distances == readable && minutesWord.containsMatchIn(text)
     }
+
+    private val goneWords = Regex("""another driver|matched to|no longer available""", RegexOption.IGNORE_CASE)
+
+    /** True when the app is saying the offer was taken by someone else, so there is nothing left to rate. */
+    fun offerGone(text: String): Boolean = goneWords.containsMatchIn(text)
 }

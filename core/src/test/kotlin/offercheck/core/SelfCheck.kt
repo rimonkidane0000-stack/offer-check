@@ -226,6 +226,16 @@ object SelfCheck {
         check("picture: whole read is complete", PictureText.legsComplete(fixed))
         check("picture: a leg still broken is caught", !PictureText.legsComplete("\$3.89\n4 min (x km)\n3 mins (1.1 km)"))
 
+        // --- Uber's "Another driver matched" notice covering the pickup line (real read, 30 Dec 2026) ---
+        val uberCovered = listOf(
+            "bar", "2 UberX", "X", "\$3.99", "497", "Another driver matched to", "8915 147 this requeste",
+            "Edmornton", "h 7mins (2.8 km)", "6601 137 Ave NW Edmonton", "Match",
+        ).joinToString("\n")
+        check("picture: offer already taken is noticed", PictureText.offerGone(PictureText.clean(uberCovered)))
+        check("picture: live offer is not called taken", !PictureText.offerGone(fixed))
+        val covered = (OfferParser.parse(PictureText.clean(uberCovered), SourceApp.UBER, strict = true) as? ParseResult.Ok)?.offer
+        check("picture: a covered pickup shows as no pickup", covered == null || covered.pickupKm == null)
+
         // --- car cost and the goal suggestion ---
         check("car cost", near(CarCost.perKm(1.02, 10.0, 0.19), 0.29), "${CarCost.perKm(1.02, 10.0, 0.19)}")
         check("car cost at 1.60", near(CarCost.perKm(1.60, 10.0, 0.19), 0.35))

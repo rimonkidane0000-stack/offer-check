@@ -371,7 +371,9 @@ class OfferService : AccessibilityService() {
             Hub.lastMoneyScreen["UBER"] = joined
         }
 
-        if (!manual && !OfferParser.looksLikeOffer(joined)) {
+        // "Another driver matched to this request": the offer is gone, and the
+        // notice often covers the pickup line, so nothing here should be rated.
+        if (!manual && (!OfferParser.looksLikeOffer(joined) || PictureText.offerGone(joined))) {
             lastPictureKey = null
             return
         }
@@ -390,12 +392,17 @@ class OfferService : AccessibilityService() {
                 val key = keyOf(result.offer)
                 // A picture can be misread, so the automatic check waits until
                 // two snapshots in a row give the same numbers.
-                if (manual || key == lastPictureKey) {
+                // An Uber offer always has a pickup part and a trip part. If only
+                // one was read, something covered the other: do not rate it.
+                if (!manual && result.offer.pickupKm == null) {
+                    lastPictureKey = null
+                    Hub.noteUnreadable("UBER (picture)", "only one part of the trip was read", joined)
+                } else if (manual || key == lastPictureKey) {
                     Hub.lastRatedText = "UBER (picture)\n---\n$joined"
                     track.lastSeenAt = SystemClock.uptimeMillis()
                     present(track, result.offer, speak = true, holdMs = if (manual) HOLD_MS else 0)
                 }
-                lastPictureKey = key
+                if (manual || result.offer.pickupKm != null) lastPictureKey = key
             }
             is ParseResult.Unreadable -> {
                 lastPictureKey = null
