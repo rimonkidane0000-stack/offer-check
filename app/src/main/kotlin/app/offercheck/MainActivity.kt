@@ -146,8 +146,10 @@ class MainActivity : Activity() {
         lastRead.text = Hub.lastRead ?: "None yet since the app started."
         val uberChars = Hub.lastScanChars["UBER"]
         val lyftChars = Hub.lastScanChars["LYFT"]
-        seen.text = "Uber: " + (if (uberChars == null) "nothing scanned yet" else "$uberChars characters on its last screen") +
-            "\nLyft: " + (if (lyftChars == null) "nothing scanned yet" else "$lyftChars characters on its last screen")
+        val uberNote = if (Hub.lastScanChars["UBER hidden"] == 1) " (marked hidden)" else ""
+        val lyftNote = if (Hub.lastScanChars["LYFT hidden"] == 1) " (marked hidden)" else ""
+        seen.text = "Uber: " + (if (uberChars == null) "nothing scanned yet" else "$uberChars characters on its last screen$uberNote") +
+            "\nLyft: " + (if (lyftChars == null) "nothing scanned yet" else "$lyftChars characters on its last screen$lyftNote")
         val n = Hub.failedCount()
         failed.text = if (n == 0) "None. Good." else "$n kept in memory (the last 5 at most)."
     }

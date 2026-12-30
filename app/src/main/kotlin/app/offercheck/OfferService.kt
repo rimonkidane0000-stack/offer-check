@@ -276,13 +276,30 @@ class OfferService : AccessibilityService() {
         uberOnScreen = roots.any { appFor(it.packageName?.toString() ?: "") == SourceApp.UBER }
 
         val found = LinkedHashMap<SourceApp, ParsedOffer>()
+        val counted = HashSet<String>()
         for (root in roots) {
             val app = appFor(root.packageName?.toString() ?: "")
             if (app == SourceApp.UNKNOWN || found.containsKey(app)) continue
             val sb = StringBuilder()
-            collect(root, sb, 0)
+            collect(root, sb, 0, visibleOnly = true)
+            var usedAll = false
+            if (sb.isBlank()) {
+                // Lyft's screen reports itself as "not visible" even while it is
+                // on screen, so the visible-only read comes back empty. Read it
+                // all then; the button and pay checks below still keep the map
+                // and other pages from being rated.
+                sb.setLength(0)
+                collect(root, sb, 0, visibleOnly = false)
+                usedAll = sb.isNotBlank()
+            }
             val text = sb.toString()
-            Hub.lastScanChars[app.name] = text.length
+            // A small floating window from the same app must not wipe out the count of its main screen.
+            val key = app.name
+            if (key !in counted || text.length > (Hub.lastScanChars[key] ?: 0)) {
+                Hub.lastScanChars[key] = text.length
+                Hub.lastScanChars["$key hidden"] = if (usedAll) 1 else 0
+            }
+            counted.add(key)
             if (text.contains('$') && text.contains("km", ignoreCase = true)) {
                 Hub.lastMoneyScreen[app.name] = text
             }
@@ -298,10 +315,10 @@ class OfferService : AccessibilityService() {
         return found
     }
 
-    /** Only text the driver can actually see is read; hidden parts of the screen are skipped. */
-    private fun collect(node: AccessibilityNodeInfo?, out: StringBuilder, depth: Int) {
+    /** With visibleOnly, hidden parts of the screen are skipped. */
+    private fun collect(node: AccessibilityNodeInfo?, out: StringBuilder, depth: Int, visibleOnly: Boolean) {
         if (node == null || depth > MAX_DEPTH || out.length > MAX_CHARS) return
-        if (!node.isVisibleToUser) return
+        if (visibleOnly && !node.isVisibleToUser) return
         val text = node.text?.toString()?.trim()
         val desc = node.contentDescription?.toString()?.trim()
         if (!text.isNullOrEmpty()) out.append(text).append('\n')
@@ -312,7 +329,7 @@ class OfferService : AccessibilityService() {
             } catch (e: Exception) {
                 null
             }
-            collect(child, out, depth + 1)
+            collect(child, out, depth + 1, visibleOnly)
         }
     }
 
