@@ -211,6 +211,21 @@ object SelfCheck {
         check("no warnings on a normal offer", b != null && Rater.rate(b, s).warnings.isEmpty())
         check("short pickup not warned", c != null && Rater.rate(c, s).warnings.none { it is Warning.LongPickup })
 
+        // --- the picture reader mixing up look-alike characters (real Uber read, 30 Dec 2026) ---
+        val uberPicture = listOf(
+            "Uber", "UberX", "X", "\$3.89", "* 4.93", "4 min (1.l km)",
+            "14225 94 St NW, Edmonton", "3 mins (1.1 km)", "9499 137 Ave NW, Edmonton", "Match",
+        ).joinToString("\n")
+        val fixed = PictureText.clean(uberPicture)
+        val up = (OfferParser.parse(fixed, SourceApp.UBER, strict = true) as? ParseResult.Ok)?.offer
+        check("picture: both legs counted", up != null && near(up.totalKm, 2.2) && near(up.totalMin, 7.0), "$up")
+        check("picture: pay", up != null && near(up.pay, 3.89))
+        check("picture: address kept", fixed.contains("14225 94 St NW, Edmonton") && fixed.contains("Match"))
+        check("picture: O read as zero", PictureText.clean("1O min (4.O km)") == "10 min (4.0 km)")
+        check("picture: words untouched", PictureText.clean("Oliver Square, 104 Ave") == "Oliver Square, 104 Ave")
+        check("picture: whole read is complete", PictureText.legsComplete(fixed))
+        check("picture: a leg still broken is caught", !PictureText.legsComplete("\$3.89\n4 min (x km)\n3 mins (1.1 km)"))
+
         // --- car cost and the goal suggestion ---
         check("car cost", near(CarCost.perKm(1.02, 10.0, 0.19), 0.29), "${CarCost.perKm(1.02, 10.0, 0.19)}")
         check("car cost at 1.60", near(CarCost.perKm(1.60, 10.0, 0.19), 0.35))

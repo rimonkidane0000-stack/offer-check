@@ -18,6 +18,7 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import offercheck.core.OfferParser
+import offercheck.core.PictureText
 import offercheck.core.ParseResult
 import offercheck.core.ParsedOffer
 import offercheck.core.Rater
@@ -363,7 +364,8 @@ class OfferService : AccessibilityService() {
             }
         }
         lines.sortWith(compareBy({ it.first.top }, { it.first.left }))
-        val joined = lines.joinToString("\n") { it.second }
+        // The picture reader can swap look-alike characters ("1.l km"); put them back.
+        val joined = PictureText.clean(lines.joinToString("\n") { it.second })
         Hub.lastScanChars["UBER (picture)"] = joined.length
         if (joined.contains('$') && joined.contains("km", ignoreCase = true)) {
             Hub.lastMoneyScreen["UBER"] = joined
@@ -371,6 +373,16 @@ class OfferService : AccessibilityService() {
 
         if (!manual && !OfferParser.looksLikeOffer(joined)) {
             lastPictureKey = null
+            return
+        }
+        // If a distance could not be read, part of the trip would be left out
+        // and the offer would look much better than it is. Show nothing instead.
+        if (!PictureText.legsComplete(joined)) {
+            lastPictureKey = null
+            Hub.noteUnreadable("UBER (picture)", "a distance could not be read", joined)
+            if (manual) nothingToRate()
+            handler.removeCallbacks(scan)
+            handler.postDelayed(scan, RESCAN_MS)
             return
         }
         when (val result = OfferParser.parse(joined, SourceApp.UBER, strict = !manual)) {
