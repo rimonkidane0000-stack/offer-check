@@ -49,6 +49,9 @@ sealed class Warning {
 
     /** Only the trip itself was shown (a scheduled ride): the drive to the pickup is not in the numbers. */
     object TripOnly : Warning()
+
+    /** The ride has extra stops. Waiting at them is not in the offer's minutes, so the real pay per hour is lower. */
+    data class Stops(val count: Int) : Warning()
 }
 
 data class Rating(
@@ -76,6 +79,7 @@ object Rater {
 
         val warnings = mutableListOf<Warning>()
         if (offer.pickupKm == null) warnings += Warning.TripOnly
+        if (offer.stops > 0) warnings += Warning.Stops(offer.stops)
         if (s.lowestPay != null && offer.pay < s.lowestPay) {
             level = Level.BAD
             warnings += Warning.UnderLowestPay(s.lowestPay)

@@ -288,6 +288,49 @@ object SelfCheck {
         check("uber popup in a busy screen: only the offer is read", fromNoisy != null && near(fromNoisy.pay, 7.84) && near(fromNoisy.totalKm, 8.0) && near(fromNoisy.totalMin, 16.0), "$fromNoisy")
         check("uber popup in a busy screen: trip lines complete", PictureText.legsComplete(cut))
 
+        // --- rides with a stop (real Lyft offer, 30 Dec 2026) ---
+        val withStop = (OfferParser.parse("6 mins \u2022 2.2 km\n153 Ave NW & HWY-28 E, Edmonton\n15 mins \u2022 6.2 km\n153 Ave NW & HWY-28 E, Edmonton\nRide has 1 stop\nPriority Mode ride\nCayden\n5.0\nLyft\n\$8.15\n\$23.28/hr est. rate for this ride\nAccept", SourceApp.LYFT, strict = true) as? ParseResult.Ok)?.offer
+        check("stop: noticed", withStop != null && withStop.stops == 1, "$withStop")
+        check("stop: warning on the rating", withStop != null && Rater.rate(withStop, s).warnings.any { it is Warning.Stops && it.count == 1 })
+        check("stop: numbers unchanged", withStop != null && near(withStop.totalKm, 8.4) && near(withStop.totalMin, 21.0))
+        check("no stop: none reported", handed != null && handed.stops == 0 && Rater.rate(handed, s).warnings.none { it is Warning.Stops })
+        check("stop: several", OfferParser.stopsIn("Ride has 2 stops") == 2 && OfferParser.stopsIn("Multiple stops") == 2 && OfferParser.stopsIn("5 stars") == 0)
+
+        // --- the saved list behind the Offers page ---
+        fun saved(app: SourceApp, at: Long, pay: Double, pickKm: Double, pickMin: Double, km: Double, min: Double): SavedOffer {
+            val o = ParsedOffer(app, pay, pickMin, pickKm, min, km, null)
+            return SavedOffer.of(o, Rater.rate(o, s), at)
+        }
+        val day = listOf(
+            saved(SourceApp.UBER, 10_000_000, 7.84, 1.5, 4.0, 8.0, 16.0),
+            saved(SourceApp.LYFT, 9_000_000, 5.14, 1.0, 4.0, 5.7, 16.0),
+            saved(SourceApp.LYFT, 8_000_000, 5.01, 1.9, 5.0, 3.9, 10.0),
+            saved(SourceApp.LYFT, 7_000_000, 6.01, 1.0, 4.0, 9.1, 20.0),
+            saved(SourceApp.UBER, 6_000_000, 7.70, 1.5, 3.0, 8.3, 18.0),
+            saved(SourceApp.LYFT, 5_000_000, 15.06, 0.4, 2.0, 18.8, 36.0),
+            saved(SourceApp.LYFT, 4_000_000, 8.15, 2.2, 6.0, 8.4, 21.0),
+            saved(SourceApp.LYFT, 3_000_000, 4.20, 1.6, 5.0, 5.4, 13.0),
+            saved(SourceApp.LYFT, 2_000_000, 5.55, 1.1, 4.0, 7.6, 17.0),
+            saved(SourceApp.UBER, 1_000_000, 3.89, 1.1, 4.0, 2.2, 7.0),
+        )
+        val sum = History.summarise(day, 10, s)
+        check("history: counts", sum.total == 10 && sum.counts[Level.GOOD] == 1 && sum.counts[Level.FAIR] == 3 && sum.counts[Level.BELOW_GOAL] == 1 && sum.counts[Level.BAD] == 5 && sum.counts[Level.EXCELLENT] == 0, "${sum.counts}")
+        check("history: worth it", sum.worthIt == 1)
+        check("history: goals met", sum.metAll == 1 && sum.metPerKm == 2 && sum.metPerHour == 5 && sum.metLowestPay == 8 && sum.metAllPercent == 10, "$sum")
+        check("history: by app", sum.byApp[SourceApp.LYFT] == History.Tally(1, 7) && sum.byApp[SourceApp.UBER] == History.Tally(0, 3))
+        check("history: last 3 only", History.summarise(day, 3, s).total == 3)
+        val back = History.decodeAll(History.encodeAll(day))
+        check("history: saved and read back unchanged", back == day)
+        check("history: damaged line skipped", History.decodeAll(History.encodeAll(day) + "\nrubbish|1|x").size == 10)
+        val again = History.add(day, day[0].copy(atMs = day[0].atMs + 5_000))
+        check("history: a repeat read is not a second offer", again.size == 10 && again[0].atMs == day[0].atMs)
+        val later = History.add(day, day[0].copy(atMs = day[0].atMs + 600_000))
+        check("history: the same offer much later is a new one", later.size == 11 && later[0].atMs == day[0].atMs + 600_000)
+        var many = emptyList<SavedOffer>()
+        for (i in 1..40) many = History.add(many, saved(SourceApp.LYFT, i * 1_000_000L, 5.0 + i, 1.0, 3.0, 6.0, 12.0))
+        check("history: never more than 30 kept, newest first", many.size == 30 && many[0].atMs == 40_000_000L && many.last().atMs == 11_000_000L)
+        check("history: trip part worked out", near(day[0].tripKm, 6.5) && day[0].tripMin != null && near(day[0].tripMin!!, 12.0))
+
         // --- car cost and the goal suggestion ---
         check("car cost", near(CarCost.perKm(1.02, 10.0, 0.19), 0.29), "${CarCost.perKm(1.02, 10.0, 0.19)}")
         check("car cost at 1.60", near(CarCost.perKm(1.60, 10.0, 0.19), 0.35))

@@ -14,6 +14,8 @@ data class ParsedOffer(
     val totalMin: Double?,
     val totalKm: Double,
     val dropOffText: String?,
+    /** Extra stops on the way, as the offer states them ("Ride has 1 stop"). Waiting there is not in the minutes. */
+    val stops: Int = 0,
 )
 
 sealed class ParseResult {
@@ -120,6 +122,7 @@ object OfferParser {
                 totalMin = totalMin,
                 totalKm = totalKm,
                 dropOffText = dropOff,
+                stops = stopsIn(text),
             ),
         )
     }
@@ -139,6 +142,15 @@ object OfferParser {
             }
             Leg(minutes, km, d.range.first, d.range.last + 1)
         }
+    }
+
+    private val stopsRe = Regex("""\b(\d{1,2})\s+stops?\b""", RegexOption.IGNORE_CASE)
+    private val manyStopsRe = Regex("""\bmultiple\s+stops\b""", RegexOption.IGNORE_CASE)
+
+    /** How many extra stops the offer mentions: "Ride has 1 stop" gives 1, "Multiple stops" gives 2, nothing gives 0. */
+    fun stopsIn(text: String): Int {
+        stopsRe.find(text)?.let { return it.groupValues[1].toInt().coerceIn(0, 9) }
+        return if (manyStopsRe.containsMatchIn(text)) 2 else 0
     }
 
     private fun findPay(text: String, firstLegStart: Int, lastLegEnd: Int, strict: Boolean): Double? {
