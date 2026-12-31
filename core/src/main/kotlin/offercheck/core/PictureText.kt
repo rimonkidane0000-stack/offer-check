@@ -71,4 +71,19 @@ object PictureText {
         val to = (last + 4).coerceAtMost(lines.size - 1)
         return lines.subList(from, to + 1).joinToString("\n")
     }
+
+    /**
+     * True when the minutes cannot be right for the distance: some part of the
+     * trip of 2 km or more would need an average above 110 km/h. A picture
+     * reader sometimes drops a digit ("13 mins" read as "3 mins"), which makes
+     * the pay per hour look far better than it is.
+     */
+    fun speedLooksWrong(o: ParsedOffer): Boolean {
+        fun tooFast(km: Double?, min: Double?) = km != null && min != null && min > 0 && km >= 2.0 && km / min * 60.0 > 110.0
+        val pickupKm = o.pickupKm
+        val pickupMin = o.pickupMin
+        val totalMin = o.totalMin
+        if (pickupKm == null || pickupMin == null || totalMin == null) return tooFast(o.totalKm, totalMin)
+        return tooFast(pickupKm, pickupMin) || tooFast(o.totalKm - pickupKm, totalMin - pickupMin)
+    }
 }

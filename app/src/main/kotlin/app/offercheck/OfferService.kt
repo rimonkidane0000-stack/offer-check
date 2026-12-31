@@ -101,6 +101,7 @@ class OfferService : AccessibilityService() {
     private var uberMisses = 0
     private var quietLooks = 0
     private var burstUntil = 0L
+    private var doubtfulReads = 0
     private var scanQueuedAt = 0L
     private var uberSeenAt = 0L
     private var idleLook = false
@@ -817,17 +818,32 @@ class OfferService : AccessibilityService() {
                     Hub.noteUnreadable("UBER (picture)", "only one part of the trip was read", joined)
                     Hub.logUber("refused: only one part of the trip was read")
                     uberMiss(track)
+                } else if (!manual && PictureText.speedLooksWrong(o) && uberWatched(SystemClock.uptimeMillis())) {
+                    // The minutes in this read cannot be right for the distance (a
+                    // dropped digit), and a good read of this offer is already
+                    // showing. Leave that one alone.
+                    Hub.logUber("ignored: minutes look wrong for the distance")
+                } else if (!manual && PictureText.speedLooksWrong(o) && ++doubtfulReads < 3) {
+                    // Same doubt, nothing shown yet: give the next snapshots a
+                    // chance to read the minutes properly before showing anything.
+                    Hub.logUber("waiting: minutes look wrong for the distance")
+                    lastBand = null
                 } else {
                     // Shown from the first good read, so the box is up as fast as
                     // possible. Every later snapshot re-checks it and corrects it.
+                    // If the minutes still cannot be right, they are left out and
+                    // the offer is rated on pay per km alone, with a note saying so.
+                    val doubtful = PictureText.speedLooksWrong(o)
+                    val shown = if (doubtful) o.copy(totalMin = null, pickupMin = null) else o
+                    doubtfulReads = 0
                     uberMisses = 0
-                    Hub.logUber("box shown: ${o.pay} for ${o.totalMin} min, ${o.totalKm} km")
-                    lastPictureKey = keyOf(o)
+                    Hub.logUber("box shown: ${shown.pay} for ${shown.totalMin} min, ${shown.totalKm} km" + if (doubtful) " (minutes left out)" else "")
+                    lastPictureKey = keyOf(shown)
                     Hub.lastRatedText = "UBER (picture)\n---\n$joined"
                     if (manual) {
-                        showBox(track, o, Show.BY_HAND)
+                        showBox(track, shown, Show.BY_HAND)
                     } else {
-                        offerSeen(track, o, SystemClock.uptimeMillis(), fromText = false)
+                        offerSeen(track, shown, SystemClock.uptimeMillis(), fromText = false)
                     }
                     handler.removeCallbacks(scan)
                     handler.postDelayed(scan, RESCAN_MS)

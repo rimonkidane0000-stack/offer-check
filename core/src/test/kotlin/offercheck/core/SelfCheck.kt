@@ -331,6 +331,14 @@ object SelfCheck {
         check("history: never more than 30 kept, newest first", many.size == 30 && many[0].atMs == 40_000_000L && many.last().atMs == 11_000_000L)
         check("history: trip part worked out", near(day[0].tripKm, 6.5) && day[0].tripMin != null && near(day[0].tripMin!!, 12.0))
 
+        // --- a dropped digit in the minutes (real Uber read, 30 Dec 2026: 6.9 km "in 3 min") ---
+        val dropped = ParsedOffer(SourceApp.UBER, 6.62, 3.0, 0.7, 6.0, 7.6, null)
+        check("speed: 6.9 km in 3 min is caught", PictureText.speedLooksWrong(dropped))
+        check("speed: the same trip in 13 min is fine", !PictureText.speedLooksWrong(dropped.copy(totalMin = 16.0)))
+        check("speed: real offers pass", listOf(popup, up, handed, withStop).all { it != null && !PictureText.speedLooksWrong(it) })
+        check("speed: a short hop is never flagged", !PictureText.speedLooksWrong(ParsedOffer(SourceApp.UBER, 4.0, 1.0, 1.1, 2.0, 2.2, null)))
+        check("speed: highway trip at 100 passes", !PictureText.speedLooksWrong(ParsedOffer(SourceApp.UBER, 40.0, 5.0, 3.0, 35.0, 53.0, null)))
+
         // --- car cost and the goal suggestion ---
         check("car cost", near(CarCost.perKm(1.02, 10.0, 0.19), 0.29), "${CarCost.perKm(1.02, 10.0, 0.19)}")
         check("car cost at 1.60", near(CarCost.perKm(1.60, 10.0, 0.19), 0.35))

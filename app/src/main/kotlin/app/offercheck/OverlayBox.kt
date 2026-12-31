@@ -353,7 +353,7 @@ class OverlayBox(private val ctx: Context, private val visibleBoxes: () -> Int) 
             val text = when (w) {
                 is Warning.LongPickup -> "Long pickup: ${km(w.pickupKm)} of the ${km(w.totalKm)} km are unpaid"
                 is Warning.DeadEnd -> "Drop-off is in one of your dead-end areas (${w.area})"
-                is Warning.MinutesMissing -> "No minutes shown, so this is rated on km only"
+                is Warning.MinutesMissing -> "No reliable minutes, so this is rated on pay per km only"
                 is Warning.UnderLowestPay -> "Under your lowest pay of ${money(w.lowestPay)}"
                 is Warning.TripOnly -> Words.TRIP_ONLY
                 is Warning.Stops -> Words.stops(w.count)
