@@ -1,26 +1,23 @@
 package app.offercheck
 
-import android.app.Activity
 import android.graphics.Color
 import android.os.Bundle
 import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
 import android.widget.EditText
-import android.widget.Switch
 import android.widget.TextView
-import android.widget.Toast
 import java.util.Locale
 
-/** "Car cost and more": the gas price box, lowest pay, and dead-end areas. */
-class SettingsActivity : Activity() {
+/** "Car cost": the gas price and what it makes a km cost, the lowest pay, and dead-end areas. */
+class SettingsActivity : SlideScreen() {
 
     private var gasPrice = 0.0
     private var litres = 0.0
     private var wear = 0.0
     private var lowestPay = 0.0
     private lateinit var carCostLine: TextView
-    private lateinit var lowestSwitch: Switch
+    private lateinit var lowestSwitch: Toggle
     private lateinit var areas: EditText
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -32,76 +29,79 @@ class SettingsActivity : Activity() {
         lowestPay = Prefs.lowestPayAmount(this)
 
         val col = Ui.column(this)
-        col.addView(Ui.text(this, "Car cost and more", 26f, bold = true))
+        col.addView(Ui.header(this, "Car cost"))
 
         // --- car cost ---
-        col.addView(Ui.text(this, "Car cost per km", 16f, bold = true), Ui.spaced(this, 20))
-        col.addView(
-            Ui.text(this, "Type today's gas price and the app works out the rest.", 14f, Ui.GREY),
+        val car = Ui.card(this, padDp = 16)
+        car.addView(Ui.caps(this, "Car cost per km"))
+        car.addView(
+            Ui.text(this, "Set today's gas price and the app works out the rest.", 14f, Ui.DIM),
             Ui.spaced(this, 6),
         )
-        col.addView(
+        car.addView(
             Ui.stepper(this, "Gas price per litre", gasPrice, 0.01, 0.10, 0.50, 4.0, { Ui.money(it) }) {
                 gasPrice = it
                 showCarCost()
             },
             Ui.spaced(this, 8),
         )
-        col.addView(
+        car.addView(
             Ui.stepper(this, "Litres per 100 km", litres, 0.1, 1.0, 3.0, 30.0, { String.format(Locale.US, "%.1f", it) }) {
                 litres = it
                 showCarCost()
             },
-            Ui.spaced(this, 4),
         )
-        col.addView(
-            Ui.stepper(this, "Wear per km (tires, repairs, value)", wear, 0.01, 0.05, 0.0, 1.0, { Ui.money(it) }) {
+        car.addView(
+            Ui.stepper(this, "Wear per km", wear, 0.01, 0.05, 0.0, 1.0, { Ui.money(it) }, sub = "Tires, repairs, value") {
                 wear = it
                 showCarCost()
             },
-            Ui.spaced(this, 4),
         )
-        carCostLine = Ui.text(this, "", 16f, Color.parseColor("#86D993"), bold = true)
-        col.addView(carCostLine, Ui.spaced(this, 8))
+        carCostLine = Ui.text(this, "", 20f, Color.WHITE, bold = true)
+        car.addView(carCostLine, Ui.spaced(this, 10))
+        col.addView(car, Ui.spaced(this, 14))
         showCarCost()
 
         // --- lowest pay ---
-        col.addView(Ui.text(this, "Lowest pay I take", 16f, bold = true), Ui.spaced(this, 24))
-        lowestSwitch = Switch(this)
-        lowestSwitch.text = "Rate anything under this as Bad"
-        lowestSwitch.setTextColor(Ui.GREY)
-        lowestSwitch.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-        lowestSwitch.isChecked = Prefs.settings(this).lowestPay != null
-        col.addView(lowestSwitch, Ui.spaced(this, 6))
-        col.addView(
+        val lowest = Ui.card(this, padDp = 16)
+        lowest.addView(Ui.caps(this, "Lowest pay I take"))
+        val row = Ui.switchRow(this, "Rate anything under this as Bad") { }
+        lowestSwitch = row.second
+        lowestSwitch.set(Prefs.settings(this).lowestPay != null)
+        lowest.addView(row.first, Ui.spaced(this, 4))
+        lowest.addView(
             Ui.stepper(this, "Amount", lowestPay, 0.5, 5.0, 1.0, 100.0, { Ui.dollars(it) }) { lowestPay = it },
-            Ui.spaced(this, 4),
         )
+        col.addView(lowest, Ui.spaced(this, 14))
 
         // --- dead-end areas ---
-        col.addView(Ui.text(this, "Dead-end areas", 16f, bold = true), Ui.spaced(this, 24))
-        col.addView(
-            Ui.text(
-                this,
-                "Places you usually drive back from empty. One per line, for example Leduc or Fort Saskatchewan. " +
-                    "An offer that drops off there gets a warning on its card.",
-                14f,
-                Ui.GREY,
-            ),
-            Ui.spaced(this, 6),
+        val dead = Ui.card(this, padDp = 16)
+        dead.addView(Ui.caps(this, "Dead-end areas"))
+        val about = Ui.text(
+            this,
+            "Places you usually drive back from empty. One per line, for example Leduc or Fort Saskatchewan. " +
+                "An offer that drops off there gets a warning on its card.",
+            14f,
+            Ui.DIM,
         )
+        about.setLineSpacing(0f, 1.3f)
+        dead.addView(about, Ui.spaced(this, 6))
         areas = EditText(this)
         areas.setText(Prefs.deadEndsText(this))
         areas.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
             InputType.TYPE_TEXT_FLAG_CAP_WORDS
         areas.minLines = 3
         areas.gravity = Gravity.TOP
+        areas.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
         areas.setTextColor(Color.WHITE)
-        areas.setHintTextColor(Ui.DIM)
+        areas.setHintTextColor(Ui.LABEL)
         areas.hint = "One area per line"
-        col.addView(areas, Ui.spaced(this, 6))
+        areas.background = Ui.outlined(this, Ui.CHIP, Ui.CHIP_LINE, 12f)
+        areas.setPadding(Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12))
+        dead.addView(areas, Ui.spaced(this, 10))
+        col.addView(dead, Ui.spaced(this, 14))
 
-        col.addView(Ui.button(this, "Save") { save() }, Ui.spaced(this, 20))
+        col.addView(Ui.pill(this, "Save") { save() }, Ui.spaced(this, 20))
         setContentView(Ui.scroll(this, col))
     }
 
@@ -113,10 +113,10 @@ class SettingsActivity : Activity() {
     private fun save() {
         val old = Prefs.extras(this)
         Prefs.saveExtras(this, old.copy(gasPrice = gasPrice, litresPer100 = litres, wearPerKm = wear))
-        Prefs.saveLowestPay(this, lowestSwitch.isChecked, lowestPay)
+        Prefs.saveLowestPay(this, lowestSwitch.isOn, lowestPay)
         Prefs.saveDeadEnds(this, areas.text.toString())
         Prefs.refreshHub(this)
-        Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show()
+        Ui.toast(this, "Saved")
         finish()
     }
 }

@@ -8,6 +8,8 @@ import offercheck.core.Settings
 /** Everything the driver sets, saved on the phone. Nothing here leaves the phone. */
 object Prefs {
     private const val FILE = "offercheck"
+    const val BOX_SECONDS_MIN = 1
+    const val BOX_SECONDS_MAX = 15
 
     data class Extras(
         val gasPrice: Double = 1.02,
@@ -17,6 +19,8 @@ object Prefs {
         val bubbleOn: Boolean = true,
         val bubbleX: Int = -1,
         val bubbleY: Int = -1,
+        /** How long the rating box stays on screen, in seconds. */
+        val boxSeconds: Int = 8,
     ) {
         val carCostPerKm: Double get() = CarCost.perKm(gasPrice, litresPer100, wearPerKm)
     }
@@ -37,6 +41,7 @@ object Prefs {
             bubbleOn = p.getBoolean("bubbleOn", d.bubbleOn),
             bubbleX = p.getInt("bubbleX", d.bubbleX),
             bubbleY = p.getInt("bubbleY", d.bubbleY),
+            boxSeconds = p.getInt("boxSeconds", d.boxSeconds).coerceIn(BOX_SECONDS_MIN, BOX_SECONDS_MAX),
         )
     }
 
@@ -49,6 +54,7 @@ object Prefs {
             .putBoolean("bubbleOn", e.bubbleOn)
             .putInt("bubbleX", e.bubbleX)
             .putInt("bubbleY", e.bubbleY)
+            .putInt("boxSeconds", e.boxSeconds.coerceIn(BOX_SECONDS_MIN, BOX_SECONDS_MAX))
             .apply()
     }
 
@@ -95,6 +101,16 @@ object Prefs {
     }
 
     fun deadEndsText(ctx: Context): String = prefs(ctx).getString("deadEnds", "") ?: ""
+
+    /** How many offers the Offers page shows: 10, 20 or 30. */
+    fun offersTake(ctx: Context): Int {
+        val saved = prefs(ctx).getInt("offersTake", 10)
+        return if (saved == 20 || saved == 30) saved else 10
+    }
+
+    fun saveOffersTake(ctx: Context, take: Int) {
+        prefs(ctx).edit().putInt("offersTake", take).apply()
+    }
 
     /** Re-reads the saved numbers and hands them to the running service. */
     fun refreshHub(ctx: Context) {

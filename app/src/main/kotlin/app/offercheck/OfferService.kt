@@ -23,6 +23,7 @@ import offercheck.core.PictureText
 import offercheck.core.ParseResult
 import offercheck.core.ParsedOffer
 import offercheck.core.Rater
+import offercheck.core.SavedOffer
 import offercheck.core.SourceApp
 import java.util.Locale
 
@@ -38,13 +39,40 @@ import java.util.Locale
 class OfferService : AccessibilityService() {
 
     /** Everything that is tracked separately for Lyft and for Uber. */
-    private class Track(val app: SourceApp, val box: OverlayBox, val hideAfterMs: Long) {
+    private class Track(val app: SourceApp, val box: OverlayBox) {
         var lastSeenAt = 0L
-        var holdUntil = 0L
         var autoKey: String? = null
         var autoKeySince = 0L
-        var lastSpokenKey: String? = null
+
+        // ---- the offer that is believed to be on screen now, and what was shown for it ----
+
+        /** An offer from this app is on screen, as far as the last looks could tell. */
+        var onScreen = false
+
+        /** The last look that found it was the app's own text (true) or a snapshot (false). */
+        var fromText = false
+
+        /** The text first came back without the offer at this time; 0 while it is being found. */
+        var missingSince = 0L
+
+        /** Every read of the offer now on screen that has had its turn. None of them gets a box again. */
+        val shownKeys = HashSet<String>()
+
+        /** The read the box was last shown for, while that offer is still on screen. */
+        var current: ParsedOffer? = null
+
+        /** When the offer now on screen was first read. */
+        var currentSince = 0L
+
+        /** The box now up was put up for the offer that is on screen now. */
+        var boxIsCurrent = false
+
+        /** What the box now up put in the Offers list, so a corrected read can replace it. */
+        var saved: SavedOffer? = null
     }
+
+    /** Why a box is being put up. */
+    private enum class Show { NEW_OFFER, CORRECTED, BY_HAND, SAMPLE }
 
     private val handler = Handler(Looper.getMainLooper())
     private var tracks: Map<SourceApp, Track> = emptyMap()
@@ -73,6 +101,7 @@ class OfferService : AccessibilityService() {
     private var uberMisses = 0
     private var quietLooks = 0
     private var burstUntil = 0L
+    private var scanQueuedAt = 0L
     private var uberSeenAt = 0L
     private var idleLook = false
 
@@ -87,9 +116,12 @@ class OfferService : AccessibilityService() {
         Hub.extras = Prefs.extras(this)
         val count = { tracks.values.count { it.box.visible } }
         tracks = mapOf(
-            SourceApp.LYFT to Track(SourceApp.LYFT, OverlayBox(this, count), 2500L),
-            SourceApp.UBER to Track(SourceApp.UBER, OverlayBox(this, count), 2500L),
+            SourceApp.LYFT to Track(SourceApp.LYFT, OverlayBox(this, count)),
+            SourceApp.UBER to Track(SourceApp.UBER, OverlayBox(this, count)),
         )
+        // A box leaves by its own clock now; the other one then moves up into its place.
+        tracks.values.forEach { it.box.onHidden = { layoutBoxes(about = null) } }
+        HistoryStore.warmUp(this)
         bubble = Bubble(this) { manualCheck() }
         notice = Notice(this)
         Hub.service = this
@@ -137,8 +169,7 @@ class OfferService : AccessibilityService() {
                 schedulePictureTick(FIRST_PICTURE_DELAY_MS)
             }
             // A Lyft popup may also arrive without Lyft's name on the event.
-            handler.removeCallbacks(scan)
-            handler.postDelayed(scan, SCAN_DELAY_MS)
+            queueScan()
         }
         val pkg = event.packageName?.toString() ?: return
         val app = appFor(pkg)
@@ -148,6 +179,18 @@ class OfferService : AccessibilityService() {
             uberSeenAt = lastUberEventAt
             schedulePictureTick(FIRST_PICTURE_DELAY_MS)
         }
+        queueScan()
+    }
+
+    /**
+     * Asks for a look at the screen shortly. Each new event pushes the look
+     * back a little so the screen can settle, but only up to a point: an app
+     * that keeps sending events without a pause must not put it off for ever.
+     */
+    private fun queueScan() {
+        val now = SystemClock.uptimeMillis()
+        if (scanQueuedAt != 0L && now - scanQueuedAt >= MAX_SCAN_WAIT_MS) return
+        if (scanQueuedAt == 0L) scanQueuedAt = now
         handler.removeCallbacks(scan)
         handler.postDelayed(scan, SCAN_DELAY_MS)
     }
@@ -177,7 +220,7 @@ class OfferService : AccessibilityService() {
     fun showSample() {
         val result = OfferParser.parse(SAMPLE, SourceApp.LYFT) as? ParseResult.Ok ?: return
         val track = tracks[SourceApp.LYFT] ?: return
-        present(track, result.offer, speak = true, holdMs = HOLD_MS)
+        showBox(track, result.offer, Show.SAMPLE)
     }
 
     /** The floating button: rate whatever Lyft or Uber is showing right now, offer or reservation. */
@@ -189,7 +232,7 @@ class OfferService : AccessibilityService() {
         }
         for ((app, offer) in found) {
             val track = tracks[app] ?: continue
-            present(track, offer, speak = true, holdMs = HOLD_MS)
+            showBox(track, offer, Show.BY_HAND)
         }
         if (found.isNotEmpty()) return
         if (!uberOnScreen || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
@@ -219,24 +262,144 @@ class OfferService : AccessibilityService() {
         say("Nothing to rate on screen. Open the Lyft or Uber offer first.")
     }
 
-    private fun present(track: Track, offer: ParsedOffer, speak: Boolean, holdMs: Long) {
+    /**
+     * Puts up the box for an offer, or swaps what it says.
+     *
+     * The box stays for the number of seconds the driver chose, counted from
+     * this moment, and then leaves by itself whether or not the offer is still
+     * on screen ([OverlayBox] keeps that clock). Only a corrected read does not
+     * start the time again.
+     */
+    private fun showBox(track: Track, offer: ParsedOffer, why: Show) {
         val settings = Hub.settings
         val rating = Rater.rate(offer, settings)
         layoutBoxes(about = track.app)
-        track.box.show(offer, rating, settings)
+        if (why == Show.CORRECTED) {
+            track.box.update(offer, rating, settings)
+        } else {
+            track.box.show(offer, rating, settings, Hub.extras.boxSeconds * 1000L)
+            track.boxIsCurrent = why == Show.NEW_OFFER
+        }
         layoutBoxes(about = null)
         Hub.lastRead = "${offer.app}: ${rating.level.label}, ${Ui.money(rating.perKm)} per km"
-        if (holdMs > 0) {
-            track.holdUntil = SystemClock.uptimeMillis() + holdMs
-            handler.removeCallbacks(scan)
-            handler.postDelayed(scan, holdMs)
-        }
-        val key = keyOf(offer)
-        if (speak && Hub.extras.voiceOn && ttsReady && (holdMs > 0 || key != track.lastSpokenKey)) {
+
+        if (Hub.extras.voiceOn && ttsReady) {
             val name = if (offer.app == SourceApp.UBER) "Uber" else "Lyft"
-            tts?.speak("$name. ${Rater.spoken(rating)}", TextToSpeech.QUEUE_FLUSH, null, "offer")
+            try {
+                tts?.speak("$name. ${Rater.spoken(rating)}", TextToSpeech.QUEUE_FLUSH, null, "offer")
+            } catch (e: Exception) {
+                // The box is what matters; the voice is extra.
+            }
         }
-        track.lastSpokenKey = key
+
+        // The Offers list. The sample is not an offer, so it is left out. Saving
+        // happens on a background thread and can never hold up or stop this service.
+        if (why == Show.SAMPLE) {
+            track.saved = null
+            return
+        }
+        try {
+            val earlier = if (why == Show.CORRECTED) track.saved else null
+            val entry = SavedOffer.of(offer, rating, earlier?.atMs ?: System.currentTimeMillis())
+            HistoryStore.record(this, entry, replacing = earlier)
+            track.saved = entry
+        } catch (e: Exception) {
+            // An offer that could not be saved is simply missing from the list.
+        }
+    }
+
+    /**
+     * An offer was read from the screen by the automatic check. This decides
+     * whether it gets a box.
+     *
+     * An offer gets its box once. The same offer is read again and again while
+     * it stays on screen; those repeat reads never bring the box back after its
+     * time is up. The box comes again only for a different offer, or for the
+     * same one after it has been away ([offerLeft]), which is how a re-sent
+     * offer looks.
+     */
+    private fun offerSeen(track: Track, offer: ParsedOffer, now: Long, fromText: Boolean) {
+        // Snapshots stopped for a long while (screen off, Android refusing them):
+        // nobody watched the old offer leave, so do not hold a new one to be the old one.
+        if (track.onScreen && !track.fromText && !fromText && now - track.lastSeenAt > PICTURE_GAP_MS) {
+            offerLeft(track)
+        }
+        // The text lost the offer for a good while and has it again: it was away, so this is a fresh one.
+        if (track.onScreen && fromText && track.missingSince != 0L && now - track.missingSince >= GONE_MS) {
+            offerLeft(track)
+        }
+        track.onScreen = true
+        track.fromText = fromText
+        track.missingSince = 0L
+        track.lastSeenAt = now
+
+        val key = keyOf(offer)
+        if (!track.shownKeys.add(key)) return // this read has already had its turn
+
+        val before = track.current
+        if (before != null && sameOfferReadAgain(before, offer, now - track.currentSince)) {
+            // The same offer, read a little differently: the picture reader can
+            // get a digit wrong on the first look. Put the box right while it is
+            // still up, without starting its time again. Once the box has gone,
+            // it stays gone.
+            if (track.box.visible && track.boxIsCurrent) {
+                track.current = offer
+                showBox(track, offer, Show.CORRECTED)
+            }
+            return
+        }
+        track.current = offer
+        track.currentSince = now
+        showBox(track, offer, Show.NEW_OFFER)
+    }
+
+    /**
+     * Is this a second read of the offer already on screen, rather than a new
+     * offer? Yes when at least two of pay, distance and minutes agree: one
+     * wrong digit from the picture reader changes only one of them. In the
+     * first seconds the same pay alone is enough, because an offer that is
+     * still sliding in can be read with part of the trip missing.
+     */
+    private fun sameOfferReadAgain(a: ParsedOffer, b: ParsedOffer, sinceFirstReadMs: Long): Boolean {
+        var same = 0
+        if (a.pay == b.pay) same++
+        if (a.totalKm == b.totalKm) same++
+        if (a.totalMin == b.totalMin) same++
+        return same >= 2 || (a.pay == b.pay && sinceFirstReadMs <= SETTLING_MS)
+    }
+
+    /**
+     * The offer is no longer on screen. Its box stays up until its time is
+     * over, but from now on the same offer counts as a new one again.
+     */
+    private fun offerLeft(track: Track) {
+        track.onScreen = false
+        track.missingSince = 0L
+        track.shownKeys.clear()
+        track.current = null
+        track.boxIsCurrent = false
+    }
+
+    /**
+     * The text of the app came back with no offer in it. One such look is not
+     * enough (a screen can read as empty for an instant while it redraws), so
+     * the offer counts as gone only after [GONE_MS] of looks without it.
+     * @return true while it is still being made sure of, so the caller looks again soon.
+     */
+    private fun textWithoutOffer(track: Track, now: Long): Boolean {
+        if (!track.onScreen || !track.fromText) return false
+        if (track.missingSince == 0L) track.missingSince = now
+        if (now - track.missingSince >= GONE_MS) {
+            offerLeft(track)
+            return false
+        }
+        return true
+    }
+
+    /** An Uber offer was read within the last moments, so it is taken to be on screen still. */
+    private fun uberWatched(now: Long): Boolean {
+        val track = tracks[SourceApp.UBER] ?: return false
+        return track.onScreen && now - track.lastSeenAt < WATCH_MS
     }
 
     /**
@@ -254,6 +417,7 @@ class OfferService : AccessibilityService() {
     private fun keyOf(offer: ParsedOffer) = "${offer.app}|${offer.pay}|${offer.totalKm}|${offer.totalMin}"
 
     private fun scanNow() {
+        scanQueuedAt = 0L
         val now = SystemClock.uptimeMillis()
         if (tracks.isEmpty()) return
         val found = try {
@@ -262,6 +426,8 @@ class OfferService : AccessibilityService() {
             emptyMap()
         }
 
+        var lookAgainSoon = false
+        var keepScanning = false
         for (track in tracks.values) {
             var offer = found[track.app]
             // A real offer is gone within seconds. If the very same one is
@@ -271,6 +437,7 @@ class OfferService : AccessibilityService() {
                 // The offer went away, so the same offer coming back later
                 // (Lyft re-sends them) is a fresh one, not a leftover.
                 track.autoKey = null
+                if (textWithoutOffer(track, now)) lookAgainSoon = true
             }
             if (offer != null) {
                 val key = keyOf(offer)
@@ -281,37 +448,19 @@ class OfferService : AccessibilityService() {
                     offer = null
                 }
             }
-            if (offer != null) {
-                track.lastSeenAt = now
-                track.holdUntil = 0L
-                present(track, offer, speak = true, holdMs = 0)
-            }
+            if (offer != null) offerSeen(track, offer, now, fromText = true)
+            // Keep looking once a second while an offer is on screen, so its
+            // leaving is noticed even if Android sends no event for it.
+            if (track.onScreen && now - track.lastSeenAt < WATCH_MS) keepScanning = true
         }
 
         // Uber's text gave an offer: the snapshot loop is not needed for it.
         if (found.containsKey(SourceApp.UBER)) uberTextOfferAt = now
 
-        var keepScanning = false
-        for (track in tracks.values) {
-            if (!track.box.visible) {
-                track.lastSpokenKey = null
-                continue
-            }
-            if (now < track.holdUntil) {
-                keepScanning = true
-                continue
-            }
-            if (now - track.lastSeenAt >= track.hideAfterMs) {
-                track.box.hide()
-                track.lastSpokenKey = null
-            } else {
-                keepScanning = true
-            }
-        }
         layoutBoxes(about = null)
-        if (keepScanning) {
+        if (lookAgainSoon || keepScanning) {
             handler.removeCallbacks(scan)
-            handler.postDelayed(scan, RESCAN_MS)
+            handler.postDelayed(scan, if (lookAgainSoon) CONFIRM_GONE_MS else RESCAN_MS)
         }
     }
 
@@ -413,7 +562,9 @@ class OfferService : AccessibilityService() {
         tickScheduled = false
         if (tracks.isEmpty() || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         val now = SystemClock.uptimeMillis()
-        val boxShowing = tracks[SourceApp.UBER]?.box?.visible == true
+        // This used to be "the Uber box is showing". The box now leaves by its own
+        // clock, so the question is asked directly: is an Uber offer on screen?
+        val boxShowing = uberWatched(now)
         // A snapshot whose answer never came back must not block the loop for good.
         if (pictureBusy && now - lastPictureAt > BUSY_LIMIT_MS) pictureBusy = false
         val active = now - lastUberEventAt < UBER_ACTIVE_MS || boxShowing || now < burstUntil
@@ -533,7 +684,7 @@ class OfferService : AccessibilityService() {
                             } catch (e: Exception) {
                                 null
                             }
-                            val boxShowing = tracks[SourceApp.UBER]?.box?.visible == true
+                            val boxShowing = uberWatched(now)
                             val same = band != null && !bandChanged(lastBand, band)
                             // An idle look reads the text only when the screen has changed
                             // (or every few seconds as a safety net), to go easy on the battery.
@@ -577,14 +728,15 @@ class OfferService : AccessibilityService() {
         }
     }
 
-    /** The snapshot showed no Uber offer. Two in a row take the Uber box down straight away. */
+    /**
+     * The snapshot showed no Uber offer. After at least two in a row, and
+     * [GONE_MS] since it was last read, the offer counts as gone. The box is not
+     * touched: it stays until its own time is over.
+     */
     private fun uberMiss(track: Track) {
         uberMisses++
-        if (uberMisses >= 2 && track.box.visible && SystemClock.uptimeMillis() >= track.holdUntil) {
-            track.lastSeenAt = 0L
-            handler.removeCallbacks(scan)
-            handler.post(scan)
-        }
+        if (uberMisses < 2 || !track.onScreen || track.fromText) return
+        if (SystemClock.uptimeMillis() - track.lastSeenAt >= GONE_MS) offerLeft(track)
     }
 
     private fun onUberPicture(text: Text, rects: List<Pair<Rect, String>>, manual: Boolean) {
@@ -672,8 +824,11 @@ class OfferService : AccessibilityService() {
                     Hub.logUber("box shown: ${o.pay} for ${o.totalMin} min, ${o.totalKm} km")
                     lastPictureKey = keyOf(o)
                     Hub.lastRatedText = "UBER (picture)\n---\n$joined"
-                    track.lastSeenAt = SystemClock.uptimeMillis()
-                    present(track, o, speak = true, holdMs = if (manual) HOLD_MS else 0)
+                    if (manual) {
+                        showBox(track, o, Show.BY_HAND)
+                    } else {
+                        offerSeen(track, o, SystemClock.uptimeMillis(), fromText = false)
+                    }
                     handler.removeCallbacks(scan)
                     handler.postDelayed(scan, RESCAN_MS)
                 }
@@ -729,10 +884,18 @@ class OfferService : AccessibilityService() {
 
     companion object {
         private const val MAX_SANE_PER_KM = 40.0
+        private const val MAX_SCAN_WAIT_MS = 500L
         private const val SCAN_DELAY_MS = 200L
         private const val RESCAN_MS = 1000L
-        private const val HOLD_MS = 8000L
         private const val STALE_MS = 45000L
+
+        // An offer has to be missing this long before it counts as gone. Shorter,
+        // and one bad look would bring the box back for an offer that never left.
+        private const val GONE_MS = 1200L
+        private const val CONFIRM_GONE_MS = 400L // how soon to look again while making sure
+        private const val SETTLING_MS = 3000L // an offer can still be sliding in for this long after its first read
+        private const val WATCH_MS = 2500L // an offer read this recently is taken to be on screen
+        private const val PICTURE_GAP_MS = 10000L // no snapshot read for this long: the old offer is forgotten
         private const val UBER_ACTIVE_MS = 10000L
         private const val FAST_PICTURE_MS = 380L // Android allows three snapshots a second from version 12
         private const val SLOW_PICTURE_MS = 1100L // Android 11 allows one a second

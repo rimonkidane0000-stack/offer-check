@@ -3,7 +3,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val buildNumber = (System.getenv("GITHUB_RUN_NUMBER") ?: "8").toInt()
+val buildNumber = (System.getenv("GITHUB_RUN_NUMBER") ?: "9").toInt()
 
 android {
     namespace = "app.offercheck"
@@ -14,7 +14,7 @@ android {
         minSdk = 26
         targetSdk = 34
         versionCode = buildNumber
-        versionName = "0.2.$buildNumber"
+        versionName = "0.3.$buildNumber"
     }
 
     // One fixed key, so every new build installs over the old one and keeps

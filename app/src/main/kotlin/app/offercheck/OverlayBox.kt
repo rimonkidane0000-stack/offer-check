@@ -1,15 +1,20 @@
 package app.offercheck
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -24,74 +29,218 @@ import java.util.Locale
  * when the box is tapped. There is one of these per app (Lyft, Uber), so two
  * offers at once show as two boxes stacked one under the other.
  *
+ * The box keeps its own time. It is told once how long to stay, fades in,
+ * stays exactly that long and fades out, whether or not the offer is still
+ * on screen. An open card holds it a little longer; see [toggleCard].
+ *
  * @param visibleBoxes how many boxes are on screen right now, so the card can
  * open underneath all of them.
  */
 class OverlayBox(private val ctx: Context, private val visibleBoxes: () -> Int) {
 
     private val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private var box: View? = null
+    private val handler = Handler(Looper.getMainLooper())
+
+    /** The box's window. The box itself is the one view inside it, so it can fade without the window blinking. */
+    private var holder: FrameLayout? = null
     private var boxParams: WindowManager.LayoutParams? = null
     private var card: View? = null
     private var shown: Triple<ParsedOffer, Rating, Settings>? = null
     private var slot = 0
+    private var wantedSlot = 0
 
-    val visible: Boolean get() = box != null
+    /** The box's time is over. Only an open card can still be keeping it up. */
+    private var timeUp = false
+
+    /** The box is fading out and counts as gone. */
+    private var leaving = false
+
+    /** Called after the box has left the screen by itself, so the other box can move up. */
+    var onHidden: (() -> Unit)? = null
+
+    private val timeIsUp = Runnable {
+        timeUp = true
+        if (card == null) fadeOut()
+    }
+    private val cardTooLong = Runnable { closeCard() }
+    private val removeAfterFade = Runnable { remove(tell = true) }
+
+    val visible: Boolean get() = holder != null && !leaving
 
     /** 0 is the top position, 1 is the one under it. */
     fun setSlot(newSlot: Int) {
-        if (slot == newSlot) return
-        slot = newSlot
-        val v = box ?: return
+        wantedSlot = newSlot
+        // The box does not jump away from under an open card; it moves when the card closes.
+        if (card == null) applySlot()
+    }
+
+    private fun applySlot() {
+        if (slot == wantedSlot) return
+        slot = wantedSlot
+        val v = holder ?: return
         val p = boxParams ?: return
         p.y = slotY(slot)
         runCatching { wm.updateViewLayout(v, p) }
-        closeCard()
     }
 
-    fun show(offer: ParsedOffer, rating: Rating, settings: Settings) {
+    /**
+     * Puts the box up for [forMs] from now. If a box is already up, its
+     * content is swapped in place (no blink) and its time starts again.
+     */
+    fun show(offer: ParsedOffer, rating: Rating, settings: Settings, forMs: Long) {
         val next = Triple(offer, rating, settings)
-        if (box != null && shown == next) return
-        hide()
-        shown = next
-        val v = buildBox(rating, offer.app.name)
-        v.setOnClickListener { toggleCard() }
+        handler.removeCallbacks(timeIsUp)
+        timeUp = false
+        handler.postDelayed(timeIsUp, forMs.coerceAtLeast(500L))
+
+        val up = holder
+        if (up != null) {
+            if (leaving) {
+                // It was on its way out: bring it straight back.
+                leaving = false
+                handler.removeCallbacks(removeAfterFade)
+                up.getChildAt(0)?.let {
+                    it.animate().cancel()
+                    it.alpha = 1f
+                }
+            }
+            if (shown != next) runCatching { setContent(up, next) }
+            return
+        }
+
+        val window = FrameLayout(ctx)
         val p = params(ViewGroup.LayoutParams.WRAP_CONTENT, dp(12), slotY(slot), Gravity.TOP or Gravity.START)
         try {
-            wm.addView(v, p)
-            box = v
+            setContent(window, next)
+            wm.addView(window, p)
+            holder = window
             boxParams = p
+            fadeIn(window.getChildAt(0))
         } catch (e: Exception) {
-            box = null
+            holder = null
             boxParams = null
+            shown = null
+            handler.removeCallbacks(timeIsUp)
         }
     }
 
-    fun hide() {
-        closeCard()
-        box?.let { runCatching { wm.removeView(it) } }
-        box = null
-        boxParams = null
-        shown = null
+    /** Swaps what the box says, for a corrected read of the same offer. The box's time is not changed. */
+    fun update(offer: ParsedOffer, rating: Rating, settings: Settings) {
+        val up = holder ?: return
+        if (leaving) return
+        val next = Triple(offer, rating, settings)
+        if (shown != next) runCatching { setContent(up, next) }
+        // Swapping the content closes an open card. If the card was all that
+        // kept the box up past its time, the box leaves now.
+        if (timeUp && card == null) fadeOut()
     }
 
-    private fun closeCard() {
+    /** Takes the box and its card down at once, with no fade. Used when the service stops. */
+    fun hide() {
+        remove(tell = false)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setContent(window: FrameLayout, next: Triple<ParsedOffer, Rating, Settings>) {
+        // An open card belongs to the old content.
+        removeCard()
+        val v = buildBox(next.second, next.first.app.name)
+        v.setOnClickListener { toggleCard() }
+        // The colour goes a little see-through under the finger, so the tap is seen.
+        v.setOnTouchListener { view, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> view.background?.alpha = 170
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> view.background?.alpha = 255
+            }
+            false
+        }
+        window.removeAllViews()
+        window.addView(v, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        shown = next
+    }
+
+    private fun fadeIn(v: View?) {
+        if (v == null || Ui.animationsOff(ctx)) return
+        try {
+            v.alpha = 0f
+            v.animate().alpha(1f).setDuration(FADE_IN_MS).start()
+        } catch (e: Exception) {
+            v.alpha = 1f
+        }
+    }
+
+    private fun fadeOut() {
+        val up = holder ?: return
+        if (leaving) return
+        removeCard()
+        val v = up.getChildAt(0)
+        if (v == null || Ui.animationsOff(ctx)) {
+            remove(tell = true)
+            return
+        }
+        leaving = true
+        try {
+            v.animate().alpha(0f).setDuration(FADE_OUT_MS).start()
+        } catch (e: Exception) {
+            // Taken down without the fade, just below.
+        }
+        // Taken down by the clock rather than by the animation, so a fade that
+        // never runs cannot leave the box stuck on screen.
+        handler.postDelayed(removeAfterFade, FADE_OUT_MS + 30L)
+    }
+
+    private fun remove(tell: Boolean) {
+        handler.removeCallbacks(timeIsUp)
+        handler.removeCallbacks(removeAfterFade)
+        removeCard()
+        val up = holder
+        if (up != null) {
+            runCatching { up.getChildAt(0)?.animate()?.cancel() }
+            runCatching { wm.removeView(up) }
+        }
+        holder = null
+        boxParams = null
+        shown = null
+        timeUp = false
+        leaving = false
+        applySlot()
+        if (tell && up != null) runCatching { onHidden?.invoke() }
+    }
+
+    private fun removeCard() {
+        handler.removeCallbacks(cardTooLong)
         card?.let { runCatching { wm.removeView(it) } }
         card = null
     }
 
+    /** Closes the card. If the box was only being kept up by it, the box goes too. */
+    private fun closeCard() {
+        if (card == null) return
+        removeCard()
+        applySlot()
+        if (timeUp) fadeOut()
+    }
+
+    /**
+     * Tapping the box opens the card; tapping the box or the card again closes
+     * it. While the card is open the box stays, even past its own time, until
+     * the card is closed or [CARD_MAX_MS] have passed, whichever comes first.
+     */
     private fun toggleCard() {
+        if (leaving) return
         if (card != null) {
             closeCard()
             return
         }
         val (offer, rating, settings) = shown ?: return
-        val v = buildCard(offer, rating, settings)
-        v.setOnClickListener { closeCard() }
-        val below = slotY(visibleBoxes().coerceAtLeast(slot + 1))
         try {
+            val v = buildCard(offer, rating, settings)
+            v.setOnClickListener { closeCard() }
+            val below = slotY(visibleBoxes().coerceAtLeast(slot + 1))
             wm.addView(v, params(ViewGroup.LayoutParams.MATCH_PARENT, 0, below, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
             card = v
+            fadeIn((v as? ViewGroup)?.getChildAt(0))
+            handler.postDelayed(cardTooLong, CARD_MAX_MS)
         } catch (e: Exception) {
             card = null
         }
@@ -136,8 +285,13 @@ class OverlayBox(private val ctx: Context, private val visibleBoxes: () -> Int) 
         val colLp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         colLp.marginStart = dp(10)
         // The app's name, so it is clear which offer this is when Lyft and Uber both show one.
-        val tripOnly = r.warnings.any { it is Warning.TripOnly }
-        col.addView(label(if (tripOnly) "$appName \u00B7 TRIP ONLY" else appName, 11f, fg, bold = true))
+        // A trip-only offer and extra stops both change what the numbers mean, so they go right beside the name.
+        var top = appName
+        if (r.warnings.any { it is Warning.TripOnly }) top += " \u00B7 TRIP ONLY"
+        r.warnings.firstNotNullOfOrNull { it as? Warning.Stops }?.let {
+            top += " \u00B7 " + Words.stopCount(it.count).uppercase(Locale.US)
+        }
+        col.addView(label(top, 11f, fg, bold = true))
         col.addView(label("${money(r.perKm)} /km", 22f, fg, bold = true))
         col.addView(label("keep ${money(r.keepPerKm)}", 14f, fg, bold = true))
         row.addView(col, colLp)
@@ -155,7 +309,9 @@ class OverlayBox(private val ctx: Context, private val visibleBoxes: () -> Int) 
 
         val cardView = LinearLayout(ctx)
         cardView.orientation = LinearLayout.VERTICAL
-        cardView.background = rounded(Color.parseColor("#17181C"), 22f)
+        cardView.background = rounded(Color.parseColor("#121316"), 22f).also {
+            it.setStroke(dp(1), Color.parseColor("#2A2C31"))
+        }
         cardView.clipToOutline = true
 
         val head = LinearLayout(ctx)
@@ -199,10 +355,11 @@ class OverlayBox(private val ctx: Context, private val visibleBoxes: () -> Int) 
                 is Warning.DeadEnd -> "Drop-off is in one of your dead-end areas (${w.area})"
                 is Warning.MinutesMissing -> "No minutes shown, so this is rated on km only"
                 is Warning.UnderLowestPay -> "Under your lowest pay of ${money(w.lowestPay)}"
-                is Warning.TripOnly -> "Trip only. The drive to the pickup is not counted, so the real numbers are lower."
+                is Warning.TripOnly -> Words.TRIP_ONLY
+                is Warning.Stops -> Words.stops(w.count)
             }
-            val chip = label(text, 14f, Color.parseColor("#FFD98A"), bold = false)
-            chip.background = rounded(Color.parseColor("#3A2A0A"), 12f)
+            val chip = label(text, 14f, Ui.NOTE_TEXT, bold = false)
+            chip.background = rounded(Ui.NOTE_BG, 12f)
             chip.setPadding(dp(12), dp(10), dp(12), dp(10))
             val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             lp.topMargin = dp(8)
@@ -265,5 +422,8 @@ class OverlayBox(private val ctx: Context, private val visibleBoxes: () -> Int) 
 
     private companion object {
         const val BOX_HEIGHT = 80
+        const val FADE_IN_MS = 150L
+        const val FADE_OUT_MS = 200L
+        const val CARD_MAX_MS = 10_000L
     }
 }

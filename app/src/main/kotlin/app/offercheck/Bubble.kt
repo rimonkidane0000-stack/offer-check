@@ -2,22 +2,26 @@ package app.offercheck
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.RadialGradient
+import android.graphics.Shader
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
-import android.widget.TextView
 import kotlin.math.abs
 
 /**
  * The small round button that floats on screen. Drag it anywhere; tap it to
  * check whatever Lyft or Uber is showing right now, for example a reservation.
+ *
+ * White with a black "$" and a black ring, so it stands out on a map by day
+ * and by night. It turns light blue while a finger is on it or dragging it.
  */
 class Bubble(private val ctx: Context, private val onTap: () -> Unit) {
 
@@ -29,19 +33,12 @@ class Bubble(private val ctx: Context, private val onTap: () -> Unit) {
     @SuppressLint("ClickableViewAccessibility")
     fun show() {
         if (view != null) return
-        val size = Ui.dp(ctx, 56)
-        val v = TextView(ctx)
-        v.text = "$"
-        v.gravity = Gravity.CENTER
-        v.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24f)
-        v.typeface = Typeface.DEFAULT_BOLD
-        v.setTextColor(Color.WHITE)
+        // The window is a little bigger than the button, to leave room for its shadow.
+        val pad = Ui.dp(ctx, SHADOW_DP)
+        val circle = Ui.dp(ctx, SIZE_DP)
+        val size = circle + 2 * pad
+        val v = Face(ctx, circle.toFloat())
         v.contentDescription = "Check what is on screen"
-        val bg = GradientDrawable()
-        bg.shape = GradientDrawable.OVAL
-        bg.setColor(IDLE)
-        bg.setStroke(Ui.dp(ctx, 2), Color.WHITE)
-        v.background = bg
 
         val p = WindowManager.LayoutParams(
             size,
@@ -51,9 +48,10 @@ class Bubble(private val ctx: Context, private val onTap: () -> Unit) {
             PixelFormat.TRANSLUCENT,
         )
         p.gravity = Gravity.TOP or Gravity.START
+        // The saved spot is where the button itself sits, as it always was.
         val saved = Hub.extras
-        p.x = if (saved.bubbleX >= 0) saved.bubbleX else Ui.dp(ctx, 12)
-        p.y = if (saved.bubbleY >= 0) saved.bubbleY else Ui.dp(ctx, 360)
+        p.x = ((if (saved.bubbleX >= 0) saved.bubbleX else Ui.dp(ctx, 12)) - pad).coerceAtLeast(0)
+        p.y = ((if (saved.bubbleY >= 0) saved.bubbleY else Ui.dp(ctx, 360)) - pad).coerceAtLeast(0)
 
         val slop = ViewConfiguration.get(ctx).scaledTouchSlop * 2
         var downX = 0f
@@ -61,6 +59,7 @@ class Bubble(private val ctx: Context, private val onTap: () -> Unit) {
         var startX = 0
         var startY = 0
         var dragged = false
+        val backToWhite = Runnable { v.setHeld(false) }
         v.setOnTouchListener { _, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -69,7 +68,8 @@ class Bubble(private val ctx: Context, private val onTap: () -> Unit) {
                     startX = p.x
                     startY = p.y
                     dragged = false
-                    bg.setColor(PRESSED)
+                    v.removeCallbacks(backToWhite)
+                    v.setHeld(true)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -84,18 +84,20 @@ class Bubble(private val ctx: Context, private val onTap: () -> Unit) {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    v.postDelayed({ bg.setColor(IDLE) }, 250)
                     if (dragged) {
-                        val now = Hub.extras.copy(bubbleX = p.x, bubbleY = p.y)
+                        v.setHeld(false)
+                        val now = Hub.extras.copy(bubbleX = p.x + pad, bubbleY = p.y + pad)
                         Hub.extras = now
                         Prefs.saveExtras(ctx, now)
                     } else {
+                        // A quick tap would be over before the blue could be seen, so it stays a moment.
+                        v.postDelayed(backToWhite, TAP_FLASH_MS)
                         onTap()
                     }
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
-                    bg.setColor(IDLE)
+                    v.setHeld(false)
                     true
                 }
                 else -> false
@@ -115,8 +117,65 @@ class Bubble(private val ctx: Context, private val onTap: () -> Unit) {
         view = null
     }
 
+    /** The button as it is drawn: a soft shadow, the filled circle, the black ring and the "$". */
+    private class Face(ctx: Context, private val circle: Float) : View(ctx) {
+        private var held = false
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = Color.BLACK
+            strokeWidth = Ui.dpf(ctx, RING_DP)
+        }
+        private val sign = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            typeface = Typeface.DEFAULT_BOLD
+            textAlign = Paint.Align.CENTER
+            // Sized with the button, not with the phone's font setting, so it always fits the circle.
+            textSize = circle * 0.48f
+        }
+        private val shadow = Paint(Paint.ANTI_ALIAS_FLAG)
+        private var shadowFor = 0
+
+        fun setHeld(now: Boolean) {
+            if (held == now) return
+            held = now
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val cx = width / 2f
+            val cy = height / 2f
+            val r = circle / 2f
+
+            // The shadow: black fading to nothing just outside the circle, a touch lower than the button.
+            val reach = width / 2f
+            if (shadowFor != width && reach > 0f) {
+                val inner = (r * 0.92f / reach).coerceIn(0f, 0.98f)
+                shadow.shader = RadialGradient(
+                    cx,
+                    cy + Ui.dpf(context, 1.5f),
+                    reach,
+                    intArrayOf(Color.argb(120, 0, 0, 0), Color.argb(120, 0, 0, 0), Color.TRANSPARENT),
+                    floatArrayOf(0f, inner, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+                shadowFor = width
+            }
+            if (shadow.shader != null) canvas.drawCircle(cx, cy + Ui.dpf(context, 1.5f), reach, shadow)
+
+            fill.color = if (held) HELD else RESTING
+            canvas.drawCircle(cx, cy, r, fill)
+            canvas.drawCircle(cx, cy, r - ring.strokeWidth / 2f, ring)
+            canvas.drawText("$", cx, cy - (sign.ascent() + sign.descent()) / 2f, sign)
+        }
+    }
+
     private companion object {
-        val IDLE: Int = Color.parseColor("#2F6FED")
-        val PRESSED: Int = Color.parseColor("#9DBBFF")
+        const val SIZE_DP = 56
+        const val SHADOW_DP = 6
+        const val RING_DP = 3f
+        const val TAP_FLASH_MS = 180L
+        val RESTING: Int = Color.WHITE
+        val HELD: Int = Color.parseColor("#9DBBFF")
     }
 }
