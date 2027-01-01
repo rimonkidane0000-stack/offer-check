@@ -519,8 +519,17 @@ class OfferService : AccessibilityService() {
             if (auto && !OfferParser.looksLikeOffer(text)) continue
             when (val result = OfferParser.parse(text, app, strict = auto)) {
                 is ParseResult.Ok -> {
-                    Hub.lastRatedText = "${app.name}\n---\n$text"
-                    found[app] = result.offer
+                    if (app == SourceApp.UBER && result.offer.pickupKm == null) {
+                        // An Uber offer always has a pickup part and a trip part.
+                        // Uber's own text sometimes hands over only one of them,
+                        // which made a $9.87 ride look like $19.74 a km. Such a
+                        // read is not used; the snapshot reads the whole offer.
+                        Hub.noteUnreadable(app.name, "only one part of the trip was in Uber's text", text)
+                        Hub.logUber("text read refused: only one part of the trip")
+                    } else {
+                        Hub.lastRatedText = "${app.name}\n---\n$text"
+                        found[app] = result.offer
+                    }
                 }
                 is ParseResult.Unreadable -> Hub.noteUnreadable(app.name, result.reason, text)
             }
@@ -812,12 +821,14 @@ class OfferService : AccessibilityService() {
                     // Uber's map next to a distance on the map ("$10.33" and "0.1 km").
                     Hub.noteUnreadable("UBER (picture)", "numbers on screen are not an offer", joined)
                     if (manual) nothingToRate() else uberMiss(track)
-                } else if (!manual && o.pickupKm == null) {
+                } else if (o.pickupKm == null) {
                     // An Uber offer always has a pickup part and a trip part. If only
-                    // one was read, something covered the other: do not rate it.
+                    // one was read, something covered the other: do not rate it, not
+                    // even when the driver asked with the button, because half an
+                    // offer gives a rating that is far too good.
                     Hub.noteUnreadable("UBER (picture)", "only one part of the trip was read", joined)
                     Hub.logUber("refused: only one part of the trip was read")
-                    uberMiss(track)
+                    if (manual) say("Only part of the Uber offer could be read. Try again.") else uberMiss(track)
                 } else if (!manual && PictureText.speedLooksWrong(o) && uberWatched(SystemClock.uptimeMillis())) {
                     // The minutes in this read cannot be right for the distance (a
                     // dropped digit), and a good read of this offer is already
