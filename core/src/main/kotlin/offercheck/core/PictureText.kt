@@ -72,6 +72,42 @@ object PictureText {
         return lines.subList(from, to + 1).joinToString("\n")
     }
 
+    private val uberLegParts =
+        Regex("""(\d{1,3})(\s*mins?\s*\(?\s*)(\d{2,3})(\s*km\b)""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Uber always writes a distance with one decimal ("7.7 km", "3.0 km"). A
+     * picture reader sometimes loses the point and reads "77 km", which on a
+     * real offer turned 33.5 km into 102.8 km. When a distance has no point
+     * and could not be driven in the minutes beside it (over 110 km/h), the
+     * point is put back before the last digit.
+     */
+    fun fixUberDistances(text: String): String = uberLegParts.replace(text) { m ->
+        val min = m.groupValues[1].toDouble()
+        val raw = m.groupValues[3]
+        val km = raw.toDouble()
+        if (min > 0 && km / min * 60.0 > 110.0) {
+            m.groupValues[1] + m.groupValues[2] + raw.dropLast(1) + "." + raw.last() + m.groupValues[4]
+        } else {
+            m.value
+        }
+    }
+
+    private val anyLeg = Regex("""\d{1,3}\s*mins?\s*\(?\s*\d{1,3}(?:[.,]\d{1,2})?\s*km""", RegexOption.IGNORE_CASE)
+
+    /**
+     * How many "N min (X km)" lines the text has. One Uber offer has exactly
+     * two: the drive to the pickup and the trip. More than two means two offer
+     * cards were on screen at once (Trip Radar while a card slides away), and
+     * adding them up gave a real $28.42 offer 75 minutes instead of 41.
+     */
+    fun uberLegCount(text: String): Int = anyLeg.findAll(text).count()
+
+    private val loneStop = Regex("""(?m)^(\s*)[lI|](\s+stops?\b)""")
+
+    /** "1 stop" read as "l stop" or "I stop" is put right, so the stop is not lost. */
+    fun fixStopLine(text: String): String = loneStop.replace(text) { it.groupValues[1] + "1" + it.groupValues[2] }
+
     /**
      * True when the minutes cannot be right for the distance: some part of the
      * trip of 2 km or more would need an average above 110 km/h. A picture

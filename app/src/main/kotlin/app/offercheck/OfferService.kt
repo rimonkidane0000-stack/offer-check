@@ -805,6 +805,15 @@ class OfferService : AccessibilityService() {
             return
         }
         Hub.logUber("offer text found ($from)")
+        joined = PictureText.fixStopLine(PictureText.fixUberDistances(joined))
+        // One offer has two trip lines. More means two cards were on screen at
+        // once (Trip Radar, while one slides away): adding them up is wrong.
+        if (PictureText.uberLegCount(joined) > 2) {
+            Hub.noteUnreadable("UBER (picture)", "more than one offer was on screen", joined)
+            Hub.logUber("refused: more than one offer on screen")
+            if (manual) say("Two Uber offers are on screen. Try again in a moment.") else uberMiss(track)
+            return
+        }
         // If a distance could not be read, part of the trip would be left out
         // and the offer would look much better than it is. Show nothing instead.
         if (!PictureText.legsComplete(joined)) {

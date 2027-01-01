@@ -352,10 +352,10 @@ object Ui {
 
     // ---- numbers and times as words ----
 
-    fun money(x: Double): String = String.format(Locale.US, "$%.2f", x)
+    fun money(x: Double): String = (if (x < 0) "-" else "") + String.format(Locale.US, "$%.2f", Math.abs(x))
 
     fun dollars(x: Double): String =
-        if (x == round(x)) String.format(Locale.US, "$%.0f", x) else String.format(Locale.US, "$%.2f", x)
+        if (x == round(x)) String.format(Locale.US, "$%.0f", x) else (if (x < 0) "-" else "") + String.format(Locale.US, "$%.2f", Math.abs(x))
 
     fun round2(x: Double): Double = round(x * 100.0) / 100.0
 

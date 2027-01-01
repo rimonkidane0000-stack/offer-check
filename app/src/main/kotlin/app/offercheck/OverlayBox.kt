@@ -413,7 +413,7 @@ class OverlayBox(private val ctx: Context, private val visibleBoxes: () -> Int) 
         return d
     }
 
-    private fun money(x: Double) = String.format(Locale.US, "$%.2f", x)
+    private fun money(x: Double) = (if (x < 0) "-" else "") + String.format(Locale.US, "$%.2f", Math.abs(x))
     private fun whole(x: Double) = String.format(Locale.US, "$%.0f", x)
     private fun km(x: Double) = String.format(Locale.US, "%.1f", x).removeSuffix(".0")
 

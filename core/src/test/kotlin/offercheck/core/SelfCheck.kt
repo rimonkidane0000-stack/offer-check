@@ -339,6 +339,18 @@ object SelfCheck {
         check("speed: a short hop is never flagged", !PictureText.speedLooksWrong(ParsedOffer(SourceApp.UBER, 4.0, 1.0, 1.1, 2.0, 2.2, null)))
         check("speed: highway trip at 100 passes", !PictureText.speedLooksWrong(ParsedOffer(SourceApp.UBER, 40.0, 5.0, 3.0, 35.0, 53.0, null)))
 
+        // --- real Trip Radar offers, 1 Jan: a lost decimal point, a stop, two cards at once ---
+        val lost = "UberX\n\$24.73\n4.91\n13 min (77 km)\n8820 87 St NW, North Central\nEdmonton, Edmonton\nl stop\n34 mins (25.8 km)\n8 Rosewood Dr, Maplewood,\nSherwood Park\nMatch"
+        val mended = PictureText.fixStopLine(PictureText.fixUberDistances(PictureText.clean(lost)))
+        val radar = (OfferParser.parse(mended, SourceApp.UBER, strict = true) as? ParseResult.Ok)?.offer
+        check("radar: lost point put back, 33.5 km not 102.8", radar != null && near(radar.totalKm, 33.5) && near(radar.totalMin!!, 47.0), "$radar")
+        check("radar: the stop is noticed", radar != null && radar.stops == 1, "$radar")
+        check("radar: rating is 0.74 a km", radar != null && near(Rater.rate(radar, s).perKm, 0.74))
+        check("radar: a real whole-number distance is left alone", PictureText.fixUberDistances("31 mins (32 km)") == "31 mins (32 km)")
+        check("radar: decimals are never touched", PictureText.fixUberDistances("13 min (7.7 km)\n34 mins (25.8 km)") == "13 min (7.7 km)\n34 mins (25.8 km)")
+        check("radar: one offer has two trip lines", PictureText.uberLegCount("17 min (9.4 km)\nx\n24 mins (18.2 km)") == 2)
+        check("radar: two cards at once are counted", PictureText.uberLegCount("17 min (9.4 km)\n17 min (9.4 km)\n24 mins (18.2 km)\n17 min (9.4 km)") == 4)
+
         // --- car cost and the goal suggestion ---
         check("car cost", near(CarCost.perKm(1.02, 10.0, 0.19), 0.29), "${CarCost.perKm(1.02, 10.0, 0.19)}")
         check("car cost at 1.60", near(CarCost.perKm(1.60, 10.0, 0.19), 0.35))
