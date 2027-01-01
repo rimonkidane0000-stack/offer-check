@@ -5,10 +5,10 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RadialGradient
 import android.graphics.Shader
-import android.graphics.Typeface
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -20,8 +20,8 @@ import kotlin.math.abs
  * The small round button that floats on screen. Drag it anywhere; tap it to
  * check whatever Lyft or Uber is showing right now, for example a reservation.
  *
- * White with a black "$" and a black ring, so it stands out on a map by day
- * and by night. It turns light blue while a finger is on it or dragging it.
+ * White with the Worth It logo (a black W ending in a green tick) and a black ring, so it stands out on a map by day
+ * and by night. It turns light green while a finger is on it or dragging it.
  */
 class Bubble(private val ctx: Context, private val onTap: () -> Unit) {
 
@@ -90,7 +90,7 @@ class Bubble(private val ctx: Context, private val onTap: () -> Unit) {
                         Hub.extras = now
                         Prefs.saveExtras(ctx, now)
                     } else {
-                        // A quick tap would be over before the blue could be seen, so it stays a moment.
+                        // A quick tap would be over before the green could be seen, so it stays a moment.
                         v.postDelayed(backToWhite, TAP_FLASH_MS)
                         onTap()
                     }
@@ -117,7 +117,7 @@ class Bubble(private val ctx: Context, private val onTap: () -> Unit) {
         view = null
     }
 
-    /** The button as it is drawn: a soft shadow, the filled circle, the black ring and the "$". */
+    /** The button as it is drawn: a soft shadow, the filled circle, the black ring and the logo. */
     private class Face(ctx: Context, private val circle: Float) : View(ctx) {
         private var held = false
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -126,13 +126,20 @@ class Bubble(private val ctx: Context, private val onTap: () -> Unit) {
             color = Color.BLACK
             strokeWidth = Ui.dpf(ctx, RING_DP)
         }
-        private val sign = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.BLACK
-            typeface = Typeface.DEFAULT_BOLD
-            textAlign = Paint.Align.CENTER
-            // Sized with the button, not with the phone's font setting, so it always fits the circle.
-            textSize = circle * 0.48f
+        // The logo: a black W whose last stroke is a green tick. It is drawn
+        // on an 80 by 60 grid and sized with the button, so it always fits.
+        private val unit = circle * 0.50f / 80f
+        private fun stroke(c: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = c
+            strokeWidth = unit * 11f
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
         }
+        private val wPaint = stroke(Color.BLACK)
+        private val tickPaint = stroke(TICK)
+        private val wPath = Path()
+        private val tickPath = Path()
         private val shadow = Paint(Paint.ANTI_ALIAS_FLAG)
         private var shadowFor = 0
 
@@ -166,7 +173,15 @@ class Bubble(private val ctx: Context, private val onTap: () -> Unit) {
             fill.color = if (held) HELD else RESTING
             canvas.drawCircle(cx, cy, r, fill)
             canvas.drawCircle(cx, cy, r - ring.strokeWidth / 2f, ring)
-            canvas.drawText("$", cx, cy - (sign.ascent() + sign.descent()) / 2f, sign)
+            // Grid points: W from (0,14) down to (18,60), up to (36,28), down to (52,60); tick up to (80,0).
+            fun x(gx: Float) = cx + (gx - 40f) * unit
+            fun y(gy: Float) = cy + (gy - 30f) * unit
+            wPath.rewind()
+            wPath.moveTo(x(0f), y(14f)); wPath.lineTo(x(18f), y(60f)); wPath.lineTo(x(36f), y(28f)); wPath.lineTo(x(52f), y(60f))
+            tickPath.rewind()
+            tickPath.moveTo(x(52f), y(60f)); tickPath.lineTo(x(80f), y(0f))
+            canvas.drawPath(wPath, wPaint)
+            canvas.drawPath(tickPath, tickPaint)
         }
     }
 
@@ -176,6 +191,8 @@ class Bubble(private val ctx: Context, private val onTap: () -> Unit) {
         const val RING_DP = 3f
         const val TAP_FLASH_MS = 180L
         val RESTING: Int = Color.WHITE
-        val HELD: Int = Color.parseColor("#9DBBFF")
+        val HELD: Int = Color.parseColor("#A9E8BC")
+        // A little deeper than the logo green, so the tick stays clear on white and on the light green.
+        val TICK: Int = Color.parseColor("#1FA84A")
     }
 }
